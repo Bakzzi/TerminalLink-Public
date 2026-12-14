@@ -87,6 +87,7 @@ internal static class Checks {
    Check(Bridge.Pinned(profile,bytes)&&!Bridge.Pinned(profile,[1]),"host key pin rejects changed server key");
    var info=Bridge.Connection(profile);Check(info.HostKeyAlgorithms.Keys.SequenceEqual(new[]{"ssh-ed25519"}),"only pinned key algorithm enabled");
    Check(Bridge.Resource("SKILL.md").Contains("pending")&&Bridge.Resource("publish.py").Contains("receipt.json"),"helper and agent instructions embedded");
+   DownloadChecks.Local(root,Check,Reject);
    Bridge.Atomic(Path.Combine(AppContext.BaseDirectory,"filebox-checks.json"),new{passed,failed=0,checks=results});
   }finally{
    // Exclusive per-run test directory, no user data and no links created by these tests.

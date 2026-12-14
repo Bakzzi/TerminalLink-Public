@@ -1,7 +1,7 @@
 param()
 $ErrorActionPreference='Stop'
 $root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$python=Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'
+$python=(Get-Command python -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
 & $python (Join-Path $root 'desktop\check-boundary.py')
 if($LASTEXITCODE -ne 0){throw 'Desktop source boundary failed'}
 $oldProcessors=$env:DOTNET_PROCESSOR_COUNT

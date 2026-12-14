@@ -1,5 +1,5 @@
-# TerminalLink filebox managed v1: invoked only by explicit --setup-remote.
-import base64, hashlib, json, os, stat, sys
+# TerminalLink filebox managed v1: invoked only by explicit --setup-remote or --setup-downloads.
+import base64, hashlib, json, os, re, stat, sys
 from pathlib import Path
 
 payload = json.loads(base64.b64decode(sys.argv[1]))
@@ -42,5 +42,33 @@ directory(base, True)
 directory(base / 'outbox', True)
 skill = home / '.codex/skills/terminallink-filebox'
 directory(skill, True)
-hashes = {'helper': write(base / 'publish.py', payload['helper']), 'skill': write(skill / 'SKILL.md', payload['skill'])}
-print(json.dumps({'ok': True, 'hashes': hashes}))
+if 'fetch' in payload:
+    import fcntl
+    lock = os.open(base / 'download-setup.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    channel = payload['channel']
+    if not re.fullmatch(r'[a-f0-9]{32}', channel):
+        raise ValueError('Invalid channel')
+    config = base / 'channel.json'
+    if config.exists() or config.is_symlink():
+        if config.is_symlink() or not config.is_file() or json.loads(config.read_bytes()).get('channel') != channel:
+            raise ValueError('Another PC is already registered for downloads')
+    if not (base / 'publish.py').is_file():
+        raise ValueError('Register upload bridge first')
+    helper = base / 'publish.py'
+    info = helper.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
+        raise ValueError('Unsafe upload helper')
+    if hashlib.sha256(helper.read_bytes().replace(b'\r\n', b'\n')).hexdigest().upper() != payload['helperHash']:
+        raise ValueError('Upload helper changed. Verify the upload installation first')
+    inbox = base / ('inbox-' + channel)
+    directory(inbox, True)
+    for part in ('pending', 'done', 'files'):
+        directory(inbox / part, True)
+    compile(payload['fetch'], 'fetch.py', 'exec')
+    hashes = {'fetch': write(base / 'fetch.py', payload['fetch'])}
+    write(config, json.dumps({'managed': 'TerminalLink filebox managed v1', 'channel': channel}))
+    hashes['skill'] = write(skill / 'SKILL.md', payload['skill'])
+else:
+    hashes = {'helper': write(base / 'publish.py', payload['helper']), 'skill': write(skill / 'SKILL.md', payload['skill'])}
+print(json.dumps({'ok': True, 'hashes': hashes, 'channel': payload.get('channel')}))

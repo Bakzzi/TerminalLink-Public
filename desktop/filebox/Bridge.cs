@@ -17,7 +17,7 @@ internal sealed record Receipt(bool ok,string request,SharedFile[] files);
 internal sealed record Journal(string manifest,long started,SharedFile?[] files,string?[]? reserved=null);
 internal sealed record Settings(string[] profiles);
 
-internal static class Bridge {
+internal static partial class Bridge {
  internal static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TerminalLinkDesktopPreview","filebox-bridge");
  static readonly string SettingsFile=Path.Combine(Root,"settings.json");
  internal static readonly JsonSerializerOptions Json=new(){PropertyNameCaseInsensitive=false};
@@ -118,6 +118,9 @@ internal static class Bridge {
  }
  static ISftpFile Child(SftpClient c,string parent,string name,bool directory,int uid){
   var f=c.ListDirectory(parent).Single(x=>x.Name==name);
+  return CheckChild(f,directory,uid);
+ }
+ static ISftpFile CheckChild(ISftpFile f,bool directory,int uid){
   var a=f.Attributes;
   if(f.IsSymbolicLink||f.UserId!=uid||(directory?!f.IsDirectory:!f.IsRegularFile)||!a.OwnerCanRead||!a.OwnerCanWrite||a.OwnerCanExecute!=directory||a.GroupCanRead||a.GroupCanWrite||a.GroupCanExecute||a.OthersCanRead||a.OthersCanWrite||a.OthersCanExecute)throw new IOException("Unsafe remote queue entry");return f;
  }
@@ -166,11 +169,22 @@ internal static class Bridge {
   string version=typeof(Bridge).Assembly.GetName().Version!.ToString(3);
   var clients=new Dictionary<string,SftpClient>();
   var positions=new Dictionary<string,string>(StringComparer.Ordinal);
+  var nextSweep=DateTimeOffset.MinValue;
   try{do{
    foreach(var p in profiles)try{
     if(!clients.TryGetValue(p.Key,out var c)||!c.IsConnected){c?.Dispose();clients[p.Key]=c=Connect(p);}
     int n=Pass(c,p,positions.GetValueOrDefault(p.Key,""),entry=>positions[p.Key]=entry);
-    Atomic(Path.Combine(Root,"status.json"),new{connected=true,checkedAt=DateTimeOffset.UtcNow,completed=n,version});
+    var downloads=ReadDownloadChannel();
+    bool enabled=downloads?.profile==p.Key;
+    if(enabled)try{
+     var sweep=DateTimeOffset.UtcNow>=nextSweep;
+     n+=PullPass(c,downloads!,new SharedFiles(),sweep);
+     if(sweep)nextSweep=DateTimeOffset.UtcNow.AddMinutes(1);
+    }catch(Exception ex)when(c.IsConnected){
+     enabled=false;
+     Atomic(Path.Combine(Root,"download-error.json"),new{time=DateTimeOffset.UtcNow,error=ex.GetType().Name});
+    }
+    Atomic(Path.Combine(Root,"status.json"),new{connected=true,checkedAt=DateTimeOffset.UtcNow,completed=n,version,downloads=enabled});
    }catch(Exception){if(clients.Remove(p.Key,out var c))c.Dispose();Atomic(Path.Combine(Root,"status.json"),new{connected=false,checkedAt=DateTimeOffset.UtcNow,version,message="SSH connection unavailable; queued uploads remain pending"});if(once)throw;}
    if(!once&&stop.WaitOne(5000))break;
   }while(!once);}finally{foreach(var c in clients.Values)c.Dispose();}
@@ -180,12 +194,14 @@ internal static class Bridge {
 internal static class Program {
  [STAThread] static int Main(string[] args){
   try{
+   if(args.Length==1&&args[0]=="--setup-downloads"){Bridge.SetupDownloads();return 0;}
+   if(args.Length==1&&args[0]=="--check-downloads"){RemoteCheck.Run(true);return 0;}
    if(args.Length==1&&args[0]=="--check"){Checks.Run();return 0;}
    if(args.Length==1&&args[0]=="--remote-check"){RemoteCheck.Run();return 0;}
    if(args.Length==1&&args[0]=="--setup-remote"){Bridge.Setup();return 0;}
    if(args.Length==1&&args[0] is "--run" or "--once"){Bridge.Run(args[0]=="--once");return 0;}
    if(args.Length==1&&args[0]=="--stop"){if(EventWaitHandle.TryOpenExisting("Local\\TerminalLinkFileBoxBridgeStop-v1",out var stop)){using(stop)stop.Set();}return 0;}
-   throw new IOException("Use --setup-remote, --run, --once or --check");
+   throw new IOException("Use --setup-remote, --setup-downloads, --run, --once, --check-downloads or --check");
   }catch(Exception e){Bridge.Atomic(Path.Combine(Bridge.Root,"command-error.json"),new{error=e.GetType().Name,message=e.Message});return 1;}
  }
 }
