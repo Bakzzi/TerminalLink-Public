@@ -13,6 +13,13 @@ internal static class CompletedAnswerChecks {
   var chat=Chat(answer);var frame=Frame(answer);var candidate=new LocalDaemonFeed.Candidate("fixture",chat);
   check(CompletedAnswerEvidence.Match(frame,new[]{chat})==chat,"final answer uniquely identifies original after every question scrolls away");
   check(LocalDaemonFeed.Match(frame,new[]{candidate})==chat,"new cold reader discovers full original from completed answer evidence");
+#if TESTING
+  var shortChat=chat with{messages=[new("user","","네",1),chat.messages[^1]]};
+  var shortCandidate=candidate with{conversation=shortChat};
+  var shortFrame=frame with{text="› 네\n\n"+frame.text,cursorY=frame.cursorY+2,rows=frame.rows+2};
+  check(LocalDaemonFeed.Match(shortFrame,[shortCandidate])==shortChat,"an exact short latest question and its long completed answer restore the original");
+  check(LocalDaemonFeed.Match(shortFrame,[shortCandidate,shortCandidate with{conversation=shortChat with{id="other"}}])==null,"duplicate short questions with the same final answer remain unbound");
+#endif
 #if DESKTOP
   var catalog=new LocalDaemonFeed.Catalog("fixture",new[]{candidate},true);
   check(LocalDaemonFeed.DesktopInputEvidence(catalog,frame,id)!=null,"desktop read and send accept the same final answer evidence");

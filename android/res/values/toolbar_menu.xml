@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only the header menus use the compact row. File and confirmation menus keep their normal size. -->
+    <style name="ToolbarMenu">
+        <item name="android:listPreferredItemHeightSmall">32dp</item>
+        <item name="android:listPreferredItemHeight">32dp</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/ToolbarMenuText</item>
+    </style>
+    <style name="ToolbarMenuText" parent="@android:style/TextAppearance.Material.Menu">
+        <item name="android:textSize">14sp</item>
+    </style>
+</resources>

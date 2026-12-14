@@ -9,9 +9,13 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 
+class TransferViews {
+ static void show(MainActivity a,android.app.AlertDialog.Builder builder,boolean destructive){builder.show();}
+}
 public class UploadJvm {
  static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);System.out.println("PASS "+message);}
  public static void main(String[] args)throws Exception{
+  RemoteFilesJvm.run();
   String one="11111111111111111111111111111111",two="22222222222222222222222222222222",later="33333333333333333333333333333333";
   FileBoxClear clear=new FileBoxClear();
   check(!clear.start(Arrays.asList(one,two),Arrays.asList(one,later)),"Changed file list cannot be cleared after confirmation");
@@ -46,23 +50,34 @@ public class UploadJvm {
    check(arrived.await(5,TimeUnit.SECONDS),"Disconnect fixture reaches an active chunk");a.ready=false;box.supported=false;box.upload.disconnected();release.countDown();
    box.upload.worker.submit(()->{}).get(10,TimeUnit.SECONDS);a.client.worker.submit(()->{}).get(5,TimeUnit.SECONDS);
    check(!a.client.saved.containsKey(lost.value)&&box.info.contains("연결")&&!box.upload.busy(),"Disconnect preserves the failure notice and does not publish partial content");
+   a.ready=true;box.supported=true;a.link.readyMessage.put("sharedUploadStatus",1);a.client.dropEnd=true;
+   box.upload.selected(Activity.RESULT_OK,bad);
+   box.upload.worker.submit(()->{}).get(10,TimeUnit.SECONDS);a.client.worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+   check(box.upload.saved(a.link.pin)!=null&&a.client.saved.containsKey(fail.value),"final response loss retains the original operation after commit");
+   int endCount=a.client.ends;
+   box.upload.recover();a.client.worker.submit(()->{}).get(5,TimeUnit.SECONDS);a.client.worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+   check(box.upload.saved(a.link.pin)==null&&box.info.contains("게시 완료")&&a.client.ends==endCount,"receipt plus current file ID, size and hash recover completion without another upload");
   }finally{box.upload.close();a.client.worker.shutdownNow();a.client.worker.awaitTermination(2,TimeUnit.SECONDS);}
  }
 }
 class MainActivity {
  final UI ui=new UI();final Resolver resolver=new Resolver();final SecureClient client=new SecureClient();final LinkService link=new LinkService();boolean ready=true;int picker;
+ final SharedPreferences prefs=new SharedPreferences();
+ SharedPreferences getSharedPreferences(String key,int mode){return prefs;}
  void startActivityForResult(Intent i,int code){picker=code;}Resolver getContentResolver(){return resolver;}
  static JSONObject obj(Object... fields){JSONObject j=new JSONObject();try{for(int i=0;i<fields.length;i+=2)j.put((String)fields[i],fields[i+1]);return j;}catch(Exception e){throw new RuntimeException(e);}}
- static class UI{void post(Runnable r){r.run();}}
+ static class UI{void post(Runnable r){r.run();}void postDelayed(Runnable r,long delay){}void removeCallbacks(Runnable r){}}
  static class Resolver{final Map<Uri,byte[]> files=new HashMap<>();Cursor query(Uri u,String[] columns,Object x,Object y,Object z){return new Cursor(){public boolean moveToFirst(){return true;}public String getString(int n){return u.value;}public void close(){}};}InputStream openInputStream(Uri u){return new ByteArrayInputStream(files.get(u));}}
 }
 class RemoteFiles {
- static final long MAX=512L*1024*1024;final MainActivity a;final FileBoxUpload upload;Object transfer;boolean supported=true,uploadSupported=true;volatile String info="";
+ static final long MAX=512L*1024*1024;final MainActivity a;final FileBoxUpload upload;Object transfer;boolean supported=true,uploadSupported=true;volatile String info="";JSONArray items=new JSONArray();
  RemoteFiles(MainActivity a){this.a=a;upload=new FileBoxUpload(this);}void setInfo(String s){info=s;}void render(){}void refresh(boolean p){}void toast(String s){info=s;}String bytes(long n){return Long.toString(n);}
+ void send(JSONObject j){a.client.send(j);}
 }
-class LinkService {void schedulePark(){}}
+class LinkService {String pin="fixture-pc";JSONObject readyMessage=new JSONObject();void schedulePark(){}}
 class SecureClient {
- volatile boolean running=true,failChunk;volatile CountDownLatch arrived,release;FileBoxUpload owner;int cancels;
+ volatile boolean running=true,failChunk,dropEnd;volatile CountDownLatch arrived,release;FileBoxUpload owner;int cancels,ends;
+ final Map<String,JSONObject> receipts=new LinkedHashMap<>();
  final ExecutorService worker=Executors.newSingleThreadExecutor();final Map<String,byte[]> saved=new LinkedHashMap<>();ByteArrayOutputStream current;String name,sha,token;long size;
  static String hex(byte[] bytes){return java.util.HexFormat.of().withUpperCase().formatHex(bytes);}
  void send(JSONObject j){worker.execute(()->{try{
@@ -72,7 +87,11 @@ class SecureClient {
    if(arrived!=null){arrived.countDown();release.await(5,TimeUnit.SECONDS);arrived=null;release=null;}
    if(failChunk){reply.put("ok",false);reply.put("message","시험 실패");}
    else{byte[] bytes=java.util.Base64.getDecoder().decode(j.optString("data"));if(j.optLong("offset")!=current.size())throw new IOException("offset");current.write(bytes);reply.put("offset",current.size());}
-  }else if(op.equals("sharedUploadEnd")){byte[] bytes=current.toByteArray();if(bytes.length!=size||!hex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(sha))throw new IOException("digest");saved.put(name,bytes);reply.put("file",MainActivity.obj("size",size,"sha256",sha));current=null;}
+  }else if(op.equals("sharedUploadEnd")){byte[] bytes=current.toByteArray();if(bytes.length!=size||!hex(MessageDigest.getInstance("SHA-256").digest(bytes)).equals(sha))throw new IOException("digest");saved.put(name,bytes);ends++;
+   JSONObject file=MainActivity.obj("id",token.replace("-",""),"name",name,"size",size,"sha256",sha);receipts.put(token,file);reply.put("file",file);current=null;
+   if(dropEnd){dropEnd=false;owner.disconnected();return;}
+  }else if(op.equals("sharedUploadStatus")){String key=j.optString("upload");reply.put("upload",key);reply.put("state",receipts.containsKey(key)?"published":"missing");reply.putOpt("file",receipts.get(key));}
+  else if(op.equals("sharedList")){owner.verifyList(MainActivity.obj("request",request,"files",new JSONArray(receipts.values())));return;}
   else if(op.equals("sharedUploadCancel")){cancels++;current=null;}
   owner.message(reply);
  }catch(Exception e){throw new RuntimeException(e);}});}

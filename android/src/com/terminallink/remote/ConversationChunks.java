@@ -20,6 +20,8 @@ final class ConversationChunks {
   if(!packet.optBoolean("last"))return null;
   if(!SecureClient.hex(hash.digest()).equals(packet.optString("sha256")))throw new IOException("대화 전송 검증에 실패했습니다.");
   String text=bytes.toString(StandardCharsets.UTF_8.name());bytes=null;hash=null;transfer="";next=0;
-  JSONObject result=new JSONObject(text);if(!result.optString("type").equals("terminalText"))throw new IOException("지원하지 않는 대화 전송");return result;
+  JSONObject result=new JSONObject(text);String type=result.optString("type");
+  if(!type.equals("terminalText")&&!type.equals("historyPage"))throw new IOException("지원하지 않는 대화 전송");
+  return result;
  }
 }

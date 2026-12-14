@@ -112,12 +112,22 @@ internal static class NotificationInput {
   if(message.Str("kind")=="answer"){
    var last=conversation.messages.LastOrDefault();
    if(last?.sequence!=message.GetProperty("sequence").GetInt64()||last.role!="assistant"||last.phase is not ("final" or "final_answer"))throw new IOException("새 대화가 진행되었습니다. 최신 알림에서 답장하세요.");
-  }else if(message.Str("requestKey").Length>0&&!(conversation.requests?.Any(q=>q.id==message.Str("requestKey"))??false))throw new IOException("이미 끝난 요청입니다.");
+  }else if(message.Str("requestKey").Length>0){
+   var current=conversation.requests?.FirstOrDefault(q=>q.id==message.Str("requestKey"));
+   if(current==null)throw new IOException("이미 끝난 요청입니다.");
+   if(current.title!=message.Str("question"))throw new IOException("다른 질문으로 바뀌었습니다. 새 요청을 확인하세요.");
+   // The CLI displays wording, not request IDs. Do not guess between
+   // indistinguishable prompts in a concurrent batch.
+   if(conversation.requests!.Count(q=>Compact(q.title)==Compact(current.title))!=1)
+    throw new IOException("같은 질문이 여러 개입니다. 터미널에서 선택하세요.");
+  }
  }
  internal static object Execute(IntPtr read,IntPtr write,JsonElement message){
   try{
    if(message.Str("kind")=="startMessage")return CodexStartInput.Execute(()=>ConsoleNative.Read(read),text=>{ConsoleNative.Write(write,JsonSerializer.SerializeToElement(new{op="text",text,literalNewlines=true}));ConsoleNative.SettleInput(write);},()=>Key(write,"ENTER"),message);
-   using var target=NotificationTarget.Connect(()=>ConsoleNative.Read(read),message.Str("thread"));
+   var start=message.Str("kind")=="request"&&message.Str("requestKey").Length>0&&message.TryGetProperty("resumeRequest",out var hint)&&hint.ValueKind==JsonValueKind.Object
+       ?hint.Deserialize<RemoteCodexFeed.RequestStart>():null;
+   using var target=NotificationTarget.Connect(()=>ConsoleNative.Read(read),message.Str("thread"),start);
    return ExecuteCore(()=>ConsoleNative.Read(read),target.Current,
     (text)=>{if(target.Remote)ConsoleNative.WriteRemotePaste(write,text);else ConsoleNative.Write(write,JsonSerializer.SerializeToElement(new{op="text",text,literalNewlines=true}));ConsoleNative.SettleInput(write);},
     (key,alt)=>Key(write,key,alt),message);
@@ -171,7 +181,7 @@ internal static class NotificationInput {
     long after=conversation.messages.Select(m=>m.sequence).DefaultIfEmpty().Max(),until=Environment.TickCount64+8000;
     do{
      Thread.Sleep(150);
-     if(NativeRequestReceipt.Accepted(target(),conversation.id,message.Str("requestKey"),expected,after))return new{notificationResult=request,ok=true,delivery="Accepted",message="답변 도착을 확인했습니다."};
+     if(NativeRequestReceipt.Accepted(target(),conversation.id,message.Str("requestKey"),message.Str("question"),expected,after))return new{notificationResult=request,ok=true,delivery="Accepted",message="답변 도착을 확인했습니다."};
     }while(Environment.TickCount64<until);
     return new{notificationResult=request,ok=false,delivery="SentUnconfirmed",message="답변 도착 여부를 확인 중입니다. 자동으로 다시 보내지 않습니다."};
    }

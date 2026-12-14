@@ -17,7 +17,7 @@ internal static class ReadOnlyProbe {
   var results=new List<object>();
   for(int attempt=1;attempt<=2;attempt++){
    var clock=Stopwatch.StartNew();string error="";bool connected=false;
-   try{LocalImageTarget.Connect(()=>frame,thread);connected=true;}catch(Exception e){error=e.Message;}
+   try{LocalImageTarget.Attachment(()=>frame,thread);connected=true;}catch(Exception e){error=e.Message;}
    results.Add(new{attempt,connected,error,elapsedMs=clock.ElapsedMilliseconds,diagnostic=LocalDaemonFeed.Diagnostic,inputsSent=0});
   }
   File.WriteAllText(Path.Combine(folder,"attachment-read-result.json"),JsonSerializer.Serialize(results));
@@ -35,7 +35,8 @@ internal static class ReadOnlyProbe {
    using var ephemeral=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
    using var certificate=X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx),null,X509KeyStorageFlags.UserKeySet);
    identity.Config.PeerFingerprint=Identity.Hash(certificate);
-   using var server=new RemoteServer(identity,()=>windows,(_,_)=>Task.FromResult(false),_=>{},new SharedFiles(Path.Combine(folder,"shared")));
+   using var server=new RemoteServer(identity,()=>windows,(_,_)=>Task.FromResult(false),_=>{},
+    new SharedFiles(Path.Combine(folder,"shared")),isolatedRequests:Path.Combine(folder,"requests"));
    server.Start(0,IPAddress.Loopback);
    using var client=new TcpClient();await client.ConnectAsync(IPAddress.Loopback,server.Port);
    using var stream=new SslStream(client.GetStream(),false,(_,cert,_,_)=>cert!=null&&Identity.Hash(cert)==identity.Fingerprint);
@@ -90,10 +91,10 @@ internal static class ReadOnlyProbe {
    for(int i=0;i<30;i++){
     Thread.Sleep(1000);
     var access=Stopwatch.StartNew();long head=hub.Head;long eventAccessMs=access.ElapsedMilliseconds;
-    samples.Add(new{second=i+1,eventAccessMs,diagnostic=LocalDaemonFeed.Diagnostic,states=tracked.Select(t=>new{pid=t.target.Pid,frame=t.terminal.Bridge.Latest!=null,state=t.terminal.Conversation?.readState,source=t.terminal.Conversation?.source,messages=t.terminal.Conversation?.messages.Length??0}).ToArray()});
+    samples.Add(new{second=i+1,eventAccessMs,diagnostic=LocalDaemonFeed.Diagnostic,states=tracked.Select(t=>new{pid=t.target.Pid,frame=t.terminal.ObservedFrame!=null,state=t.terminal.Conversation?.readState,source=t.terminal.Conversation?.source,messages=t.terminal.Conversation?.messages.Length??0}).ToArray()});
    }
    File.WriteAllText(Path.Combine(folder,"hub-result.json"),JsonSerializer.Serialize(samples));
-   foreach(var item in tracked)if(item.terminal.Bridge.Latest is ConsoleFrame f)File.WriteAllText(Path.Combine(folder,"frame-"+item.target.Pid+".json"),JsonSerializer.Serialize(f));
+   foreach(var item in tracked)if(item.terminal.ObservedFrame is ConsoleFrame f)File.WriteAllText(Path.Combine(folder,"frame-"+item.target.Pid+".json"),JsonSerializer.Serialize(f));
   }catch(Exception e){File.WriteAllText(Path.Combine(folder,"probe-error.txt"),e.ToString());Environment.ExitCode=1;}
  }
  internal static void Run(string folder,int pid){

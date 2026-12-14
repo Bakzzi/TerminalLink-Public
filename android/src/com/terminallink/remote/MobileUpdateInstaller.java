@@ -5,6 +5,8 @@ import android.content.pm.PackageInstaller;
 import android.os.Build;
 import java.io.*;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.function.BooleanSupplier;
 
 public final class MobileUpdateInstaller extends BroadcastReceiver {
  static final String CHANNEL="app_updates",ACTION="com.terminallink.remote.UPDATE_RESULT";static final int NOTICE=7010;
@@ -13,15 +15,16 @@ public final class MobileUpdateInstaller extends BroadcastReceiver {
   if(action==null)action=PendingIntent.getActivity(c,NOTICE,new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   nm.notify(NOTICE,new Notification.Builder(c,CHANNEL).setSmallIcon(c.getResources().getIdentifier("ic_notification","drawable",c.getPackageName())).setContentTitle("TerminalLink 업데이트").setContentText(text).setContentIntent(action).setAutoCancel(true).setOnlyAlertOnce(true).build());
  }
- static synchronized void start(Context c,UpdateApk.Offer offer,File apk){
+ static synchronized boolean start(Context c,UpdateApk.Offer offer,File apk,BooleanSupplier eligible,Runnable finished){
   android.content.SharedPreferences prefs=c.getSharedPreferences("connection",Context.MODE_PRIVATE);
-  if(prefs.getString("update-attempted","").equals(offer.sha256))return;
+  if(prefs.getString("update-attempted","").equals(offer.sha256))return false;
   if(Build.VERSION.SDK_INT<31||!c.getPackageManager().canRequestPackageInstalls()){
-   if(!prefs.getString("update-notified","").equals(offer.sha256)){prefs.edit().putString("update-notified",offer.sha256).apply();notice(c,"새 버전이 준비됐어요. 눌러서 설치를 허용해 주세요.",null);}return;
+   if(!prefs.getString("update-notified","").equals(offer.sha256)){prefs.edit().putString("update-notified",offer.sha256).apply();notice(c,"새 버전이 준비됐어요. 눌러서 설치를 허용해 주세요.",null);}return false;
   }
   String nonce=UUID.randomUUID().toString();prefs.edit().putString("update-attempted",offer.sha256).putString("update-nonce",nonce).commit();
   Context app=c.getApplicationContext();new Thread(()->{
    PackageInstaller installer=app.getPackageManager().getPackageInstaller();int id=-1;
+   android.os.Handler main=new android.os.Handler(app.getMainLooper());
    try{
     UpdateApk.verify(app,apk,offer);
     PackageInstaller.SessionParams p=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);p.setAppPackageName(app.getPackageName());p.setSize(apk.length());p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
@@ -29,10 +32,24 @@ public final class MobileUpdateInstaller extends BroadcastReceiver {
     Intent result=new Intent(app,MobileUpdateInstaller.class).setAction(ACTION).setData(android.net.Uri.parse("terminallink://install/"+nonce));
     PendingIntent callback=PendingIntent.getBroadcast(app,id,result,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_MUTABLE);
     try(PackageInstaller.Session session=installer.openSession(id)){
-     try(InputStream in=new FileInputStream(apk);OutputStream out=session.openWrite("base.apk",0,apk.length())){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);session.fsync(out);}session.commit(callback.getIntentSender());
+     try(InputStream in=new FileInputStream(apk);OutputStream out=session.openWrite("base.apk",0,apk.length())){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);session.fsync(out);}
+     FutureTask<Boolean> commit=new FutureTask<>(()->{
+      if(!eligible.getAsBoolean()||!nonce.equals(prefs.getString("update-nonce","")))return false;
+      session.commit(callback.getIntentSender());return true;
+     });
+     main.post(commit);
+     if(!commit.get()){
+      session.abandon();
+      main.post(()->{
+       if(!nonce.equals(prefs.getString("update-nonce","")))return;
+       prefs.edit().remove("update-attempted").remove("update-session").remove("update-nonce").apply();
+      });
+     }
     }
    }catch(Exception e){if(id>=0)try{installer.abandonSession(id);}catch(Exception ignored){}notice(app,"자동 설치를 완료하지 못했어요. 눌러서 다시 설치해 주세요.",null);}
+   finally{main.post(finished);}
   },"TerminalLink-auto-install").start();
+  return true;
  }
  @Override public void onReceive(Context c,Intent i){
   android.content.SharedPreferences prefs=c.getSharedPreferences("connection",Context.MODE_PRIVATE);

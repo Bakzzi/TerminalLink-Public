@@ -36,7 +36,7 @@ public class UnreadAnswersJvm {
   s.replies.result(MainActivity.obj("request",sent.optString("request"),"ok",true));s.ui.runShort();check(!unread(s,"p"),"Successful notification reply clears unread dot");
   PushNotifications.show(s,NotificationReplyJvm.push(s,"p","push-thread",11));
   LinkService reopened=new LinkService();SharedPreferences.Editor copy=UnreadAnswers.store(reopened).edit();
-  for(Map.Entry<String,?> entry:UnreadAnswers.store(s).getAll().entrySet()){Object v=entry.getValue();if(v instanceof Long)copy.putLong(entry.getKey(),(Long)v);else copy.putString(entry.getKey(),(String)v);}copy.commit();
+  for(Map.Entry<String,?> entry:UnreadAnswers.store(s).getAll().entrySet()){Object v=entry.getValue();if(v instanceof Long)copy.putLong(entry.getKey(),(Long)v);else if(v instanceof Boolean)copy.putBoolean(entry.getKey(),(Boolean)v);else copy.putString(entry.getKey(),(String)v);}copy.commit();
   check(unread(reopened,"p")&&!unread(reopened,"a")&&unread(reopened,"b"),"Read and unread states survive recreation using persisted metadata only");
   check(!UnreadAnswers.has(reopened,"different-pc","p"),"Another PC cannot inherit a tab dot");
   String saved=UnreadAnswers.store(s).getAll().toString();check(!saved.contains("push-thread")&&!saved.contains("new-thread")&&!saved.contains("답변 내용")&&!saved.contains("fixture-pc"),"Unread storage contains hashes and sequence numbers, not private text or raw identities");

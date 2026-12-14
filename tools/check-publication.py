@@ -26,6 +26,38 @@ def check(path,data,scope):
  for name,pattern in RULES.items():
   if re.search(pattern,data,re.I if name in {'personal-windows-path','real-conversation-id'} else 0):problems.append(name)
  return [(scope,path,x) for x in problems]
+def check_history():
+ if git('rev-parse','--is-shallow-repository').strip()!=b'false':
+  raise SystemExit('--history requires the full Git history')
+ commits=git('rev-list','--all').decode().splitlines()
+ inspected=set()
+ issues=[]
+ # Test each distinct (path, blob) once so a full checkout stays practical.
+ # The path matters for allowlisted artifacts and private filenames.
+ with subprocess.Popen(['git','-C',str(ROOT),'cat-file','--batch'],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as objects:
+  def read_object(oid,kind):
+   objects.stdin.write(oid+b'\n')
+   objects.stdin.flush()
+   header=objects.stdout.readline().split()
+   if len(header)!=3 or header[0]!=oid or header[1]!=kind:
+    raise SystemExit('Could not read a Git history object')
+   size=int(header[2]);data=objects.stdout.read(size)
+   if len(data)!=size or objects.stdout.read(1)!=b'\n':
+    raise SystemExit('Incomplete Git history object')
+   return data
+  for commit in commits:
+   scope='history:'+commit[:8]
+   issues+=check('__commit__',read_object(commit.encode(),b'commit'),scope)
+   for entry in git('ls-tree','-r','-z',commit).split(b'\0'):
+    if not entry:continue
+    metadata,path=entry.split(b'\t',1);_,kind,oid=metadata.split()
+    key=(path,oid)
+    if kind!=b'blob' or key in inspected:continue
+    inspected.add(key)
+    issues+=check(path.decode(),read_object(oid,b'blob'),scope)
+  objects.stdin.close()
+  if objects.wait()!=0:raise SystemExit('Git history scan did not finish')
+ return issues,len(commits)
 def main():
  parser=argparse.ArgumentParser();parser.add_argument('--history',action='store_true');opts=parser.parse_args()
  tracked=False
@@ -41,13 +73,7 @@ def main():
  commits=0
  if opts.history:
   if not tracked:raise SystemExit('--history requires a Git repository at the source root')
-  for commit in git('rev-list','--all').decode().splitlines():
-   commits+=1
-   issues+=check('__commit__',git('cat-file','commit',commit),'history:'+commit[:8])
-   for entry in git('ls-tree','-r','-z',commit).split(b'\0'):
-    if not entry:continue
-    metadata,path=entry.split(b'\t',1);mode,kind,oid=metadata.split()
-    if kind==b'blob':issues+=check(path.decode(),git('cat-file','blob',oid.decode()),'history:'+commit[:8])
+  historical,commits=check_history();issues+=historical
  for scope,path,rule in sorted(set(issues)):print(f'FAIL {scope}: {path}: {rule}')
  if issues:return 1
  print(f'PASS publication scan: {len(paths)} files; {commits} commits. Pattern check, not a security audit.');return 0

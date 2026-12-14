@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using TerminalLink.Requests;
 
 int passed = 0;
@@ -30,6 +32,8 @@ Check(manager.Observe("fixture-instance", "source1", 5, false, [], resolved: [fi
 Check(manager.Snapshot("fixture-instance").Requests.Single(r => r.Definition.Key.Item == "item2").Life == LifeState.Open, "late-completion-other-request-kept");
 manager.Observe("fixture-instance", "source1", 6, false, [first]);
 Check(manager.Snapshot("fixture-instance").Requests.Single(r => r.Definition.Key == first.Key).Life == LifeState.Resolved, "no-resurrection");
+manager.MarkConnection("fixture-instance", ConnectionState.Stale, "transport-unavailable");
+Check(manager.Snapshot("fixture-instance").Requests.Single(r => r.Definition.Key == first.Key).Reason == "provider-resolved", "connection-loss-does-not-rewrite-resolved-requests");
 manager.BeginSource("fixture-instance", "source2");
 Check(!manager.Observe("fixture-instance", "source1", 100, true, [Def("stale-epoch")]), "old-epoch-ignored");
 var many = Enumerable.Range(0, 70).Select(i => Def("batch" + i)).Append(Def("same", "other-thread")).ToArray();
@@ -89,14 +93,59 @@ Check(!CodexRequestProtocol.HasReceipt(JsonSerializer.SerializeToElement(new { m
 
 var privateRoot = Path.Combine(Path.GetTempPath(), "TerminalLink-request-fixture-" + Guid.NewGuid().ToString("N"));
 try {
+    string checkpoint = Path.Combine(privateRoot, "requests-v1.dpapi");
+    byte[] legacyEntropy = Encoding.UTF8.GetBytes("TerminalLink.RequestJournal.v1");
+    RequestDocument LegacyRead() => JsonSerializer.Deserialize<RequestDocument>(ProtectedData.Unprotect(File.ReadAllBytes(checkpoint), legacyEntropy, DataProtectionScope.CurrentUser))!;
+    var historicalCursors = Enumerable.Range(0, 200).Select(i => new SourceCursor("old-fixture-" + i, "closed-epoch", i, false)).ToArray();
+    var flags = memory.Value! with { Cursors = [.. historicalCursors, .. memory.Value.Cursors] };
+    var changed = flags.Requests.First() with { Reason = "newly observed, fixture only" };
+    var afterRefresh = flags with { Requests = flags.Requests.Select((request, i) => i == 0 ? changed : request).ToArray() };
+    string deltaPath; long deltaLength;
     using (var disk = new ProtectedRequestJournal(privateRoot)) {
-        disk.Save(memory.Value!); var loaded = disk.Load()!;
-        Check(loaded.Submissions.Length == memory.Value!.Submissions.Length, "dpapi-round-trip");
-        Check(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(privateRoot, "requests-v1.dpapi"))).Contains("Same question?"), "no-plaintext-journal");
+        disk.Save(flags); var loaded = disk.Load()!;
+        Check(loaded.Submissions.Length == flags.Submissions.Length, "dpapi-round-trip");
+        byte[] originalCheckpoint = File.ReadAllBytes(checkpoint);
+        Check(!Encoding.UTF8.GetString(originalCheckpoint).Contains("Same question?"), "no-plaintext-journal");
         await Reject(() => { using var duplicate = new ProtectedRequestJournal(privateRoot); return Task.CompletedTask; }, "single-writer-file-lock");
+        for (int i = 0; i < 32; i++) disk.Save(afterRefresh with { Cursors = [.. historicalCursors, new("fixture-instance", "refresh-epoch", i, true)] });
+        deltaPath = Directory.GetFiles(privateRoot, "requests-v2-*.dpapi").Single();
+        deltaLength = new FileInfo(deltaPath).Length;
+        Check(File.ReadAllBytes(checkpoint).SequenceEqual(originalCheckpoint) && deltaLength < originalCheckpoint.Length * 4L,
+            "cursor-refresh-appends-small-deltas-without-rewriting-history");
+        Console.WriteLine($"Request journal fixture: 32 refreshes appended {deltaLength} bytes beside the {originalCheckpoint.Length}-byte checkpoint.");
+        Check(!Encoding.UTF8.GetString(File.ReadAllBytes(deltaPath)).Contains(changed.Reason), "no-plaintext-refresh-delta");
         disk.Dispose();
-        await Reject(() => { disk.Save(memory.Value!); return Task.CompletedTask; }, "closed-owner-cannot-overwrite-next-journal");
+        await Reject(() => { disk.Save(flags); return Task.CompletedTask; }, "closed-owner-cannot-overwrite-next-journal");
     }
+    using (var stream = new FileStream(deltaPath, FileMode.Append)) stream.Write(new byte[] { 100, 0, 0, 0, 1, 2 });
+    using (var recovered = new ProtectedRequestJournal(privateRoot)) {
+        var loaded = recovered.Load()!;
+        Check(loaded.Requests.First().Reason == changed.Reason && loaded.Cursors.Length == historicalCursors.Length + 1 &&
+            loaded.Cursors.Single(c => c.Instance == "fixture-instance").Sequence == 31 && new FileInfo(deltaPath).Length == deltaLength,
+            "restart-replays-complete-deltas-and-discards-only-the-torn-tail");
+        Check(loaded.Submissions.SequenceEqual(flags.Submissions), "deltas-do-not-alter-existing-receipts");
+        var dispatching = new Submission(Guid.NewGuid().ToString("D"), changed.Definition.Key, "fixture-hash", DeliveryState.Dispatching, "");
+        recovered.Save(loaded with { Submissions = [.. loaded.Submissions, dispatching] });
+        Check(LegacyRead().Submissions.Contains(dispatching), "dispatch-write-is-visible-to-the-previous-executable-before-native-input");
+        var accepted = dispatching with { Delivery = DeliveryState.Accepted };
+        recovered.Save(loaded with { Submissions = [.. loaded.Submissions, accepted] });
+        Check(LegacyRead().Submissions.Contains(accepted) && !File.Exists(deltaPath), "accepted-receipt-is-rollback-compatible-and-compaction-reclaims-old-log");
+        var last = recovered.Load()!;
+        recovered.Save(last with { Cursors = [new("fixture-instance", "refresh-epoch", 32, true)] });
+        deltaPath = Directory.GetFiles(privateRoot, "requests-v2-*.dpapi").Single();
+    }
+    var oldWriter = LegacyRead() with { Cursors = [new("fixture-instance", "rollback-epoch", 48, true)] };
+    File.WriteAllBytes(checkpoint, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(oldWriter), legacyEntropy, DataProtectionScope.CurrentUser));
+    using (var restartedDisk = new ProtectedRequestJournal(privateRoot)) {
+        Check(restartedDisk.Load()!.Cursors.Single().Epoch == "rollback-epoch", "old-generation-log-cannot-overwrite-a-rollback-write");
+        restartedDisk.Save(oldWriter with { Cursors = [new("fixture-instance", "rollback-epoch", 49, true)] });
+    }
+    string currentDelta = Directory.GetFiles(privateRoot, "requests-v2-*.dpapi").Single(p => p != deltaPath);
+    using (var stream = new FileStream(currentDelta, FileMode.Append)) stream.Write(new byte[] { 4, 0, 0, 0, 1, 2, 3, 4 });
+    bool corruptRejected = false;
+    try { using var broken = new ProtectedRequestJournal(privateRoot); broken.Load(); }
+    catch (CryptographicException) { corruptRejected = true; }
+    Check(corruptRejected, "complete-corrupt-frame-is-rejected-without-resetting-request-history");
     var isolatedPipe = RequestIpcServer.PipeName + ".fixture." + Guid.NewGuid().ToString("N");
     await using var server = new RequestIpcServer(manager, id => id == "fixture-instance" ? adapter : null, isolatedPipe, native: (data, ct) => Task.FromResult(JsonSerializer.SerializeToElement(new { request = data.GetProperty("request").GetString(), delivery = "SentUnconfirmed", ok = false })));
     string nativeId=Guid.NewGuid().ToString();

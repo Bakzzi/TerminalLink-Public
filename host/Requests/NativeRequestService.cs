@@ -13,7 +13,7 @@ internal sealed class NativeRequestService : IDisposable {
     readonly object sync = new();
     readonly Dictionary<string, string> observations = new();
     readonly Dictionary<string, long> sequences = new();
-    readonly Dictionary<string, long> receiptOffsets = new();
+    readonly Dictionary<string, long> legacyReceiptOffsets = new();
     readonly string epoch = Guid.NewGuid().ToString("N");
     readonly RequestAdmission admission=new();
     bool disposed;
@@ -47,38 +47,51 @@ internal sealed class NativeRequestService : IDisposable {
             var definitions = (conversation!.requests ?? []).Where(q => q.id.Contains(':')).Select(q => Definition(instance, conversation.id, q)).ToArray();
             string signature = JsonSerializer.Serialize(new { conversation.id, definitions });
             if (!observations.TryGetValue(instance, out var previous) || previous != signature) {
-                manager.BeginSource(instance, epoch);
-                sequences.TryGetValue(instance, out long sequence);
-                manager.Observe(instance, epoch, sequence, true, definitions);
-                sequences[instance] = sequence + 1; observations[instance] = signature;
+                if (definitions.Length > 0 || manager.HasOpenRequests(instance)) {
+                    manager.BeginSource(instance, epoch);
+                    sequences.TryGetValue(instance, out long sequence);
+                    manager.Observe(instance, epoch, sequence, true, definitions,snapshotThread:conversation.id);
+                    sequences[instance] = sequence + 1;
+                }
+                observations[instance] = signature;
             }
             string receiptSource=instance+"\n"+conversation.id;
-            receiptOffsets.TryGetValue(receiptSource,out long after);
-            foreach (var submission in manager.Pending(instance).Where(s => s.Key.Thread == conversation.id)) {
-                foreach (var message in conversation.messages.Where(m => m.sequence>after && m.role == "user")) {
-                    foreach (var receipt in NativeRequestReceipt.Read(message.text)) {
-                        if (receipt.Id == submission.Key.Item) manager.ConfirmAnswers(submission.Id,
-                            new() { [receipt.Id] = [receipt.Answer] });
-                    }
-                }
-            }
-            receiptOffsets[receiptSource]=conversation.messages.LastOrDefault()?.sequence??0;
+            legacyReceiptOffsets.TryGetValue(receiptSource,out long after);
+            ObserveReceipts(manager,instance,conversation,after);
+            legacyReceiptOffsets[receiptSource]=Math.Max(after,conversation.messages.LastOrDefault()?.sequence??0);
         }
     }
-    internal async Task<JsonElement> Handle(JsonElement message, CancellationToken token) {
-        using var lease=admission.Enter();
-        if(lease==null)return Reply(message.Str("request"),false,"Rejected","PC 프로그램 업데이트 중입니다. 잠시 뒤 다시 확인해 주세요.");
-        return await HandleCore(message,token);
+    internal static void ObserveReceipts(RequestCoordinator manager,string instance,Conversation conversation,long legacyAfter) {
+        foreach(var submission in manager.Pending(instance).Where(s=>s.Key.Thread==conversation.id)){
+            string? title=null;
+            foreach(var receipt in NativeRequestReceipt.After(conversation,submission.OriginalAfter??legacyAfter)){
+                if(receipt.Id!=submission.Key.Item)continue;
+                title??=manager.QuestionTitle(submission.Key);
+                if(title!=null&&NativeRequestReceipt.SameQuestion(title,receipt.Question)&&
+                    manager.ConfirmAnswers(submission.Id,new(){[receipt.Id]=[receipt.Answer]}))break;
+            }
+        }
     }
-    async Task<JsonElement> HandleCore(JsonElement message,CancellationToken token) {
+    internal Task<JsonElement> Handle(JsonElement message,CancellationToken token)=>Handle(message,token,"desktop");
+    internal Task<JsonElement> HandleFromPhone(JsonElement message,CancellationToken token,string fingerprint)=>Handle(message,token,"phone:"+fingerprint);
+    async Task<JsonElement> Handle(JsonElement message, CancellationToken token,string receiptOwner) {
+        using var lease=admission.Enter();
+        if(lease==null)return Reply(message.Str("request"),false,message.Str("op")=="requestStatus"?"Unknown":"Rejected","PC 프로그램 업데이트 중입니다. 잠시 뒤 다시 확인해 주세요.");
+        return await HandleCore(message,token,receiptOwner);
+    }
+    async Task<JsonElement> HandleCore(JsonElement message,CancellationToken token,string receiptOwner) {
         string id = message.Str("id"), nonce = message.Str("request");
         try {
+            if (message.Str("op") == "requestStatus") {
+                var saved=manager.Status(message.Str("submissionId") is {Length:>0} canonical?canonical:nonce);
+                // Stored results contain no question or answer content. The original
+                // caller can recover them after the console disappears; older
+                // records retain their live target check from before ownership existed.
+                if(saved is {} receipt&&receipt.Key.Instance==id&&(receipt.ReceiptOwner==receiptOwner||Target(id)!=null))return Result(receipt,nonce);
+                return Reply(nonce,false,"Unknown","전송 기록을 확인하지 못했습니다. 자동으로 다시 보내지 않습니다.");
+            }
             var target = Target(id) ?? throw new IOException("해당 터미널이 닫혔거나 공유가 해제되었습니다.");
             var terminal = hub.Track(target);
-            if (message.Str("op") == "requestStatus") {
-                var saved = manager.Status(message.Str("submissionId") is {Length:>0} canonical?canonical:nonce);
-                return saved?.Key.Instance == id ? Result(saved,nonce) : Reply(nonce, false, "Unknown", "전송 기록을 확인하지 못했습니다. 자동으로 다시 보내지 않습니다.");
-            }
             var savedSubmission = manager.Status(nonce);
             // A retry queries the durable operation; it never sends Enter again.
             if (savedSubmission != null) {
@@ -100,38 +113,44 @@ internal sealed class NativeRequestService : IDisposable {
             }
             Observe(id, chat);
             if(storageError.Length>0)throw new IOException(storageError);
-            var view = manager.Snapshot(id).Requests.SingleOrDefault(r => r.Definition.Key.Thread == message.Str("thread") && r.Definition.Key.Item == message.Str("requestKey"));
-            if (view == null || view.Life != LifeState.Open) throw new IOException("이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.");
+            if(!ConversationReader.IsOriginal(chat)||chat!.id!=message.Str("thread"))throw new IOException("요청 원본을 확인하지 못했습니다. 작성한 답변은 유지됩니다.");
+            var snapshot=manager.Snapshot(id);
+            var view = snapshot.Requests.SingleOrDefault(r => r.Definition.Key.Thread == chat.id && r.Definition.Key.Item == message.Str("requestKey"));
+            if (view == null) throw new IOException("이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.");
             var q = view.Definition.Questions.Single();
             if (message.Str("question") != q.Title) throw new IOException("질문이 변경되었습니다. 작성한 답변은 유지됩니다.");
             if(message.TryGetProperty("choices",out var options) && !options.EnumerateArray().Select(o=>o.GetString()??"").SequenceEqual(q.Options.Length==0?Array.Empty<string>():q.Options.Select(o=>o.Label).Append("직접 입력")))throw new IOException("선택지가 변경되었습니다. 작성한 답변은 유지됩니다.");
             int choice = message.TryGetProperty("choice", out var c) ? c.GetInt32() : -1;
             string answer = choice >= 0 && choice < q.Options.Length ? q.Options[choice].Label : choice == -1 ? message.Str("text").Replace("\r\n", "\n").Replace("\r", "\n") : "";
             if (answer.Length == 0 || answer.Length > 4096) throw new IOException("답변을 4096자 이내로 입력하세요.");
-            var existing = manager.Snapshot(id).Submissions.LastOrDefault(s => s.Key == view.Definition.Key && s.Delivery != DeliveryState.Rejected);
+            var existing = snapshot.Submissions.LastOrDefault(s => s.Key == view.Definition.Key && s.Delivery != DeliveryState.Rejected);
             if (existing != null) return manager.MatchesAnswers(existing.Id,new(){[q.Id]=[answer]})?Result(existing,nonce):Reply(nonce,false,"Rejected","이 질문의 다른 답변이 이미 전송 중입니다. 먼저 전송 결과를 확인해 주세요.");
+            if(view.Life!=LifeState.Open)return Reply(nonce,false,"Rejected","이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.",ended:manager.Ended(view.Definition.Key));
             var command = new AnswerCommand(nonce, view.Definition.Key, view.Revision, new() { [q.Id] = [answer] });
-            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition), token));
+            long originalAfter=chat.messages.LastOrDefault()?.sequence??0;
+            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition,choice), token,receiptOwner,originalAfter));
         } catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException) {
             var saved=manager.Status(nonce);
             if(saved?.Key.Instance==id&&saved.Key.Thread==message.Str("thread")&&saved.Key.Item==message.Str("requestKey"))return Result(saved);
             return Reply(nonce, false, "Rejected", e is InvalidOperationException ? "요청 상태를 다시 확인해 주세요. 작성한 답변은 유지됩니다." : e.Message);
         }
     }
-    static JsonElement Result(Submission result, string? nonce = null) => Reply(nonce ?? result.Id, result.Delivery == DeliveryState.Accepted, result.Delivery.ToString(), result.Delivery switch {
+    JsonElement Result(Submission result, string? nonce = null) => Reply(nonce ?? result.Id, result.Delivery == DeliveryState.Accepted, result.Delivery.ToString(), result.Delivery switch {
         DeliveryState.Accepted => "답변이 도착한 것을 확인했습니다.",
         DeliveryState.Rejected => RequestFailure.Message(result.Reason),
         _ => "답변 도착 여부를 확인 중입니다. 자동으로 다시 보내지 않습니다."
-    }, result.Id);
-    static JsonElement Reply(string nonce, bool ok, string delivery, string message, string submissionId = "") => JsonSerializer.SerializeToElement(new { type = "notificationResult", request = nonce, ok, delivery, message, submissionId });
-    sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null) : IRequestAdapter, IRequestFailureInfo {
+    }, result.Id,manager.Ended(result.Key));
+    static JsonElement Reply(string nonce, bool ok, string delivery, string message, string submissionId = "",bool ended=false) => JsonSerializer.SerializeToElement(new { type = "notificationResult", request = nonce, ok, delivery, message, submissionId, requestEnded=ended });
+    sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null,int? selected = null) : IRequestAdapter, IRequestFailureInfo {
         public string RejectionCode { get; private set; }="RejectedBeforeWrite";
         public async Task<DispatchOutcome> Dispatch(AnswerCommand command, CancellationToken cancellation) {
             var q = definition?.Questions.Single();
             if (q == null) return DispatchOutcome.RejectedBeforeWrite;
-            string answer = command.Answers[q.Id].Single(); int choice = Array.FindIndex(q.Options, o => o.Label == answer);
+            string answer = command.Answers[q.Id].Single(); int choice = selected ?? Array.FindIndex(q.Options, o => o.Label == answer);
             var choices = q.Options.Length == 0 ? Array.Empty<string>() : q.Options.Select(o => o.Label).Append("직접 입력").ToArray();
-            var result = await terminal.Bridge.Notification(JsonSerializer.SerializeToElement(new { op = "notificationInput", request = command.SubmissionId, kind = "request", thread = command.Key.Thread, requestKey = q.Id, question = q.Title, choices, followup = true, questionKind = true, choice, text = choice < 0 ? answer : "", confirmReceipt = true }), cancellation, TimeSpan.FromSeconds(50));
+            var resumeRequest=RemoteCodexFeed.ForRequest(terminal.ObservedFrame,terminal.Conversation,command.Key.Thread,q.Id);
+            using var writer=new ConsoleBridge(terminal.Target,ConsoleCapture.None);
+            var result = await writer.Notification(JsonSerializer.SerializeToElement(new { op = "notificationInput", request = command.SubmissionId, kind = "request", resumeRequest, thread = command.Key.Thread, requestKey = q.Id, question = q.Title, choices, followup = true, questionKind = true, choice, text = choice < 0 ? answer : "", confirmReceipt = true }), cancellation, TimeSpan.FromSeconds(50));
             if(result.Str("delivery")=="Rejected")RejectionCode=RequestFailure.Code(result.Str("message"));
             return result.Str("delivery") switch { "Accepted" => DispatchOutcome.Accepted, "Rejected" => DispatchOutcome.RejectedBeforeWrite, _ => DispatchOutcome.SentUnconfirmed };
         }

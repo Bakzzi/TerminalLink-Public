@@ -15,7 +15,7 @@ internal enum ConnectionState { Fresh, Stale, Unsupported }
 internal enum DeliveryState { Dispatching, SentUnconfirmed, Accepted, Rejected }
 internal sealed record RequestView(RequestDefinition Definition, long Revision, LifeState Life,
     ConnectionState Connection, string Reason);
-internal sealed record Submission(string Id, RequestKey Key, string PayloadHash, DeliveryState Delivery, string Reason);
+internal sealed record Submission(string Id, RequestKey Key, string PayloadHash, DeliveryState Delivery, string Reason, string? ReceiptOwner = null, long? OriginalAfter = null);
 internal sealed record RequestSnapshot(int Version, string Epoch, long Revision, string Instance, bool Complete,
     RequestView[] Requests, Submission[] Submissions);
 internal sealed record AnswerCommand(string SubmissionId, RequestKey Key, long RequestRevision,

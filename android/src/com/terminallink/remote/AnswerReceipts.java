@@ -14,8 +14,74 @@ final class AnswerReceipts {
  static boolean contains(Context c,String pc,String thread,long sequence){
   return contains(c,pc,tag(thread,sequence))||(!pc.isEmpty()&&!thread.isEmpty()&&sequence>0&&sequence<c.getSharedPreferences("answer-reply-watermarks",0).getLong(threadKey(pc,thread),0));
  }
+ static String sharedKey(String pc,String thread,long sequence,String digest){
+  AnswerReadSync.Mark mark=AnswerReadSync.Mark.of(sequence,digest);
+  return pc.isEmpty()||thread.isEmpty()||mark==null?"":RequestTracker.digest(pc+":"+mark.key(thread));
+ }
+ static boolean containsShared(Context c,String pc,String thread,long sequence,String digest){
+  String key=sharedKey(pc,thread,sequence,digest);
+  return !key.isEmpty()&&c.getSharedPreferences("shared-answer-receipts",0).contains(key);
+ }
+ static boolean containsExact(Context c,String pc,String thread,long sequence,String digest){
+  return exactKey(c,sharedKey(pc,thread,sequence,digest));
+ }
+ private static boolean exactKey(Context c,String key){
+  return !key.isEmpty()&&(c.getSharedPreferences("shared-answer-receipts",0).contains(key)||c.getSharedPreferences("visible-answer-receipts",0).contains(key));
+ }
+ static boolean contains(Context c,String pc,String thread,long sequence,String digest){
+  return contains(c,pc,thread,sequence)||containsExact(c,pc,thread,sequence,digest);
+ }
+ static void identify(Notification note,String pc,String thread,long sequence,String digest){
+  String key=sharedKey(pc,thread,sequence,digest);
+  if(!key.isEmpty())note.extras.putString("tl-answer-receipt",key);
+ }
+ static synchronized void share(Context c,String pc,String thread,AnswerReadSync.Mark mark){
+  if(mark!=null)share(c,pc,thread,Collections.singletonList(mark));
+ }
+ static synchronized void share(Context c,String pc,String thread,Collection<AnswerReadSync.Mark> marks){
+  recordExact(c,pc,thread,marks,"shared-answer-receipts");
+ }
+ static synchronized void visible(Context c,String pc,String thread,Map<Long,String> answers){
+  List<AnswerReadSync.Mark> marks=new ArrayList<>();
+  for(Map.Entry<Long,String> answer:answers.entrySet()){
+   AnswerReadSync.Mark mark=AnswerReadSync.Mark.of(answer.getKey(),answer.getValue());
+   if(mark!=null&&!containsShared(c,pc,thread,mark.sequence,mark.digest))marks.add(mark);
+  }
+  recordExact(c,pc,thread,marks,"visible-answer-receipts");
+ }
+ private static void recordExact(Context c,String pc,String thread,Collection<AnswerReadSync.Mark> marks,String store){
+  if(marks.isEmpty()||pc.isEmpty()||thread.isEmpty())return;
+  SharedPreferences receipts=c.getSharedPreferences(store,0);
+  Map<String,AnswerReadSync.Mark> added=new LinkedHashMap<>();
+  for(AnswerReadSync.Mark mark:marks){
+   String key=sharedKey(pc,thread,mark.sequence,mark.digest);
+   if(!receipts.contains(key))added.put(key,mark);
+  }
+  if(added.isEmpty())return;
+  SharedPreferences.Editor edit=receipts.edit();long now=System.currentTimeMillis();
+  for(String key:added.keySet())edit.putLong(key,now);
+  Map<String,?> all=receipts.getAll();
+  int remove=Math.max(0,all.size()+added.size()-2048);
+  if(remove>0){
+   ArrayList<String> oldest=new ArrayList<>(all.keySet());oldest.sort(Comparator.comparingLong(key->receipts.getLong(key,0)));
+   for(int i=0;i<Math.min(remove,oldest.size());i++)edit.remove(oldest.get(i));
+  }
+  if(!edit.commit())return;
+  for(AnswerReadSync.Mark mark:added.values())UnreadAnswers.exactRead(c,pc,thread,mark.sequence,mark.digest);
+  NotificationManager nm=c.getSystemService(NotificationManager.class);
+  boolean changed=false;
+  for(android.service.notification.StatusBarNotification item:nm.getActiveNotifications()){
+   if(item.getId()!=LinkService.ANSWER_ID)continue;
+   Notification note=item.getNotification();
+   AnswerReadSync.Mark mark=added.get(note.extras.getString("tl-answer-receipt",""));
+   if(mark==null||!tag(thread,mark.sequence).equals(item.getTag())||note.extras.getBoolean("tl-stale-reply")||"sending".equals(note.extras.getString("tl-state")))continue;
+   nm.cancel(item.getTag(),item.getId());changed=true;
+  }
+  if(changed)NotificationSummary.update(c,LinkService.ANSWER_ID,LinkService.SUMMARY_ID,LinkService.ANSWER_CHANNEL,"codex_replies","Codex 답변 도착",null,null,null);
+ }
  static boolean dismissed(Context c,String pc,Notification note,String tag){
   if(contains(c,pc,tag))return true;
+  if(exactKey(c,note.extras.getString("tl-answer-receipt","")))return true;
   try{
    JSONObject saved=new JSONObject(c.getSharedPreferences("notification-actions",0).getString(note.extras.getString("tl-nonce",""),"{}")),route=saved.optJSONObject("context");
    return pc.equals(saved.optString("pcCertificate"))&&route!=null&&route.optString("kind").equals("answer")&&contains(c,pc,route.optString("thread"),route.optLong("sequence"));

@@ -79,7 +79,7 @@ final class SecureClient {
    tls.startHandshake();
    if(!running)return;
    input=new DataInputStream(new BufferedInputStream(tls.getInputStream()));output=new DataOutputStream(new BufferedOutputStream(tls.getOutputStream()));
-   sendNow(new JSONObject().put("op","hello").put("view","text").put("updates",1).put("events",1).put("conversationChunks",1).put("token",token==null?"":token).put("name",Build.MANUFACTURER+" "+Build.MODEL));
+   sendNow(new JSONObject().put("op","hello").put("view","text").put("updates",1).put("events",1).put("conversationChunks",1).put("historyPages",1).put("token",token==null?"":token).put("name",Build.MANUFACTURER+" "+Build.MODEL));
    scheduleHeartbeat(5000);
    ConversationChunks chunks=new ConversationChunks();
    while(running){

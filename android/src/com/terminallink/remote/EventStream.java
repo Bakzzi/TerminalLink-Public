@@ -39,10 +39,12 @@ final class EventStream {
   JSONObject conversation=value.optJSONObject("conversation");
   if(conversation==null)return;
   String thread=conversation.optString("id"),id=value.optString("id");
-  if(ConversationStatus.available(conversation))AnswerReceipts.replied(service,service.pin,thread,value.optLong("repliedThrough"));
+  if(!ConversationStatus.available(conversation)){service.observe(id,value.optString("title"),conversation,null,false);return;}
+  service.answerReads.received(thread,value.optJSONObject("readAnswer"));
+  AnswerReceipts.replied(service,service.pin,thread,value.optLong("repliedThrough"));
   if(!thread.isEmpty()&&!service.cursor.seen.containsKey(thread))service.cursor.seen.put(thread,value.optLong("baselineSequence"));
-  service.observe(id,value.optString("title"),conversation);
-  if(value.optBoolean("active")&&service.requestCompletions.contains(id,thread,value.optString("requestKey")))return;
+  service.observe(id,value.optString("title"),conversation,value.optJSONObject("answerDigests"),false);
+  if(value.optBoolean("active")&&service.requestCompletions.hidden(id,thread,value.optString("requestKey")))return;
   if(value.optLong("stamp")<service.getSharedPreferences("push-state",0).getLong("stamp:"+id,0))return;
   boolean alreadyNotified=PushNotifications.recordRequest(service,value,id,thread);
   if(!value.optBoolean("active")){service.clearRequest(id);return;}
@@ -59,11 +61,25 @@ final class EventStream {
  static JSONObject merge(JSONObject previous,JSONObject patch)throws JSONException{
   if(patch==null||!patch.optBoolean("delta"))return patch;
   if(previous==null||!previous.optString("id").equals(patch.optString("id")))throw new JSONException("Missing conversation base");
-  JSONArray old=previous.optJSONArray("messages"),added=patch.optJSONArray("messages"),merged=new JSONArray();
+  JSONArray old=previous.optJSONArray("messages"),added=patch.optJSONArray("messages");
   long last=old==null||old.length()==0?0:old.getJSONObject(old.length()-1).optLong("sequence");
   if(last!=patch.optLong("baseSequence"))throw new JSONException("Conversation base changed");
-  long first=patch.optLong("firstSequence");if(old!=null)for(int i=0;i<old.length();i++)if(old.getJSONObject(i).optLong("sequence")>=first)merged.put(old.getJSONObject(i));
-  if(added!=null)for(int i=0;i<added.length();i++)merged.put(added.getJSONObject(i));
-  JSONObject result=new JSONObject(patch.toString());result.remove("delta");result.remove("baseSequence");result.remove("firstSequence");result.put("messages",merged);return result;
+  long first=patch.optLong("firstSequence");
+  boolean noRowsAdded=added==null||added.length()==0;
+  boolean retainAll=old!=null&&(old.length()==0||old.getJSONObject(0).optLong("sequence")>=first);
+  JSONArray merged;
+  if(noRowsAdded&&retainAll)merged=old;
+  else{
+   merged=new JSONArray();
+   if(old!=null)for(int i=0;i<old.length();i++)if(old.getJSONObject(i).optLong("sequence")>=first)merged.put(old.getJSONObject(i));
+   if(added!=null)for(int i=0;i<added.length();i++)merged.put(added.getJSONObject(i));
+  }
+  JSONObject result=new JSONObject();
+  Iterator<String> fields=patch.keys();
+  while(fields.hasNext()){
+   String field=fields.next();
+   if(!field.equals("delta")&&!field.equals("baseSequence")&&!field.equals("firstSequence")&&!field.equals("messages"))result.put(field,patch.get(field));
+  }
+  result.put("messages",merged);return result;
  }
 }

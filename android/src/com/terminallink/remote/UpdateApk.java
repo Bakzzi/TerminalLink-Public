@@ -8,6 +8,7 @@ import java.util.*;
 
 final class UpdateApk {
  static final long MAX_SIZE=32L*1024*1024;
+ private static final Set<File> activeParts=new HashSet<>();
  static final class Offer {
   final String packageName,versionName,sha256,notes;final long versionCode,size;
   Offer(JSONObject j)throws Exception{
@@ -18,7 +19,10 @@ final class UpdateApk {
   JSONObject json(){return MainActivity.obj("packageName",packageName,"versionName",versionName,"versionCode",versionCode,"size",size,"sha256",sha256,"notes",notes);}
  }
  static long installedVersion(Context c)throws Exception{return c.getPackageManager().getPackageInfo(c.getPackageName(),0).getLongVersionCode();}
- static File folder(Context c)throws IOException{File dir=new File(c.getFilesDir(),"updates");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("업데이트 저장 공간을 만들지 못했습니다.");return dir;}
+ static File folder(Context c)throws IOException{File dir=new File(c.getFilesDir(),"updates");if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("업데이트 저장 공간을 만들지 못했습니다.");return dir;}
+ static synchronized void cleanCache(Context c)throws Exception{
+  UpdateCache.clean(c,folder(c),installedVersion(c),activeParts);
+ }
  static String hash(File f)throws Exception{
   MessageDigest digest=MessageDigest.getInstance("SHA-256");try(InputStream in=new FileInputStream(f)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)digest.update(b,0,n);}return SecureClient.hex(digest.digest());
  }
@@ -36,7 +40,12 @@ final class UpdateApk {
  }
  static final class Download implements Closeable {
   final Context context;final Offer offer;final File part;FileOutputStream out;long received;
-  Download(Context c,Offer offer)throws Exception{context=c;this.offer=offer;if(offer.versionCode<=installedVersion(c))throw new IOException("이전 버전은 설치할 수 없습니다.");part=new File(folder(c),"download-"+UUID.randomUUID()+".part");out=new FileOutputStream(part);}
+  Download(Context c,Offer offer)throws Exception{
+   context=c;this.offer=offer;
+   if(offer.versionCode<=installedVersion(c))throw new IOException("이전 버전은 설치할 수 없습니다.");
+   part=new File(folder(c),"download-"+UUID.randomUUID()+".part");
+   synchronized(UpdateApk.class){out=new FileOutputStream(part);activeParts.add(part);}
+  }
   void append(long offset,String encoded)throws Exception{
    if(out==null||offset!=received||encoded.length()>65536)throw new IOException("업데이트 데이터 순서가 올바르지 않습니다.");
    byte[] bytes=android.util.Base64.decode(encoded,android.util.Base64.NO_WRAP);
@@ -50,6 +59,9 @@ final class UpdateApk {
    if(target.exists()&&!target.delete())throw new IOException("이전 다운로드를 교체할 수 없습니다.");
    if(!part.renameTo(target))throw new IOException("업데이트 파일 저장에 실패했습니다.");return target;
   }
-  public void close(){try{if(out!=null)out.close();}catch(IOException ignored){}out=null;part.delete();}
+  public void close(){
+   try{if(out!=null)out.close();}catch(IOException ignored){}out=null;
+   synchronized(UpdateApk.class){part.delete();activeParts.remove(part);}
+  }
  }
 }

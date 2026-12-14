@@ -8,14 +8,51 @@ internal static class PublicChecks {
   var lines=new List<string>();void Check(bool ok,string name){if(!ok)throw new Exception(name);lines.Add("PASS "+name);}
   NativeMessageChecks.Run(Check);
   NativeComposerChecks.Run(Check);
+  CodexControlChecks.Run(Check);
   AttachmentTransferChecks.Run(Check);
+  var resized=new ConsoleFrame("fixture","latest",83,24,0,0,[]);
+  var captured=resized with{peers=[12,34],session="fixture"};
+  Check(captured.SameAs(captured with{peers=[12,34]})&&!captured.SameAs(captured with{cursorY=1})&&
+   !captured.SameAs(captured with{peers=[12,56]})&&!captured.SameAs(captured with{session="other"}),
+   "unchanged frames stay off the pipe while cursor, peer or session changes still publish");
+  Check(ConsoleNative.ReadUnlessResized(()=>throw new ConsoleNative.BufferResizedException())==null&&ReferenceEquals(ConsoleNative.ReadUnlessResized(()=>resized),resized),"transient buffer resize allows subsequent terminal frames");
+  var compact=ConsoleNative.CaptureRows(8000,7999,40,false);
+  Check(compact==(7680,8000)&&ConsoleNative.CaptureRows(8000,7999,40,true)==(0,8000)&&ConsoleNative.CaptureRows(980,9,40,false)==(0,50),
+   "evidence uses a bounded window around the cursor while terminal mode keeps every available row");
+  var longOutput=resized with{text="😀"+new string('x',15999)};
+  var previewBody=TextRemote.TerminalBody(longOutput,false);
+  Check(!previewBody.complete&&previewBody.text.Length==15999&&previewBody.text[0]=='x'&&TextRemote.TerminalBody(longOutput,true)==(longOutput.text,true),
+   "conversation transport bounds the console preview without splitting Unicode while the terminal view gets the full output");
+  var requestSamples=Enumerable.Range(1,16).Select(i=>new ConsoleSampler.Request(Environment.ProcessId,-i,false)).ToArray();
+  using(var sampler=new ConsoleSampler()){
+   var firstPass=sampler.Read(requestSamples,CancellationToken.None).GetAwaiter().GetResult();int worker=sampler.WorkerPid;
+   var secondPass=sampler.Read(requestSamples,CancellationToken.None).GetAwaiter().GetResult();
+   Check(worker!=0&&sampler.WorkerPid==worker&&firstPass.Length==16&&firstPass.All(sample=>sample.frame==null)&&secondPass.SequenceEqual(firstPass),
+    "sixteen read-only requests share one worker across two batches and stale process identities cannot attach");
+   var wrong=new ConsoleSampler.Sample(requestSamples[0].pid,requestSamples[0].started,resized with{session="different"});
+   Check(!ConsoleSampler.Belongs(requestSamples[0],wrong),"a read-only reply cannot cross console identities");
+   Check(ConsoleSampler.Pack(requestSamples[0],captured,captured) is {unchanged:true,frame:null}&&
+    ConsoleSampler.Pack(requestSamples[0],captured with{complete=false},captured) is {unchanged:false,frame:not null},
+    "unchanged read-only frames stay off the pipe, and switching capture size still sends new evidence");
+  }
+  CheckHistoryPages(Check);
   SharedUploadChecks.Run(Check);
+  RecoveryChecks.Run(Check);
   NativeRequestChecks.Run(Check);
   RequestShutdownChecks.Run(Check);
   RequestDispatchChecks.Run(Check);
   CodexStartChecks.Run(Check);
   CompletedAnswerChecks.Run(Check);
+  ActiveViewportChecks.Run(Check);
   NativeFieldChecks.Run(Check);
+  SharedDeliveryChecks.Run(Check);
+  string[] archiveFiles=Enumerable.Range(0,40).Select(n=>"rollout-fixture-"+n).ToArray();
+  int groupCalls=0;
+  int[]? OwnersForFixture(string[] group){groupCalls++;return group.Contains(archiveFiles[29])?[123]:[456];}
+  Check(CodexFeed.FindOwned(archiveFiles,[123],OwnersForFixture).SequenceEqual([archiveFiles[29]])&&groupCalls<archiveFiles.Length,
+   "grouped owner discovery skips unrelated archives and identifies only the exact file");
+  Check(CodexFeed.FindOwned([archiveFiles[0],archiveFiles[29]],[123],group=>group.Length>1?null:OwnersForFixture(group)).SequenceEqual([archiveFiles[29]]),
+   "a failed group query is retried by file without fabricating ownership");
   string submitDraft="",pasted="";int enters=0;
   var submitChat=new Conversation("submit-fixture",new[]{new ConversationMessage("assistant","final","Previous",1)},false);
   ConsoleFrame SubmitFrame()=>new("fixture","› "+(submitDraft.Length>0?submitDraft:"Ask Codex to do anything")+"\n? for shortcuts",80,25,submitDraft.Length+2,0,Array.Empty<int>());
@@ -51,6 +88,18 @@ internal static class PublicChecks {
   using(var delta=JsonDocument.Parse(JsonSerializer.Serialize(ConversationWire.Delta(first,second)))){
    Check(delta.RootElement.GetProperty("messages").GetArrayLength()==1&&delta.RootElement.GetProperty("baseSequence").GetInt64()==1,"Append-only delta has correct base sequence");
   }
+  var rebuilt=second with{messages=new[]{original with{text="Corrected original answer"},second.messages[1]}};
+  using(var refresh=JsonDocument.Parse(JsonSerializer.Serialize(ConversationWire.Delta(second,rebuilt)))){
+   var snapshot=refresh.RootElement;
+   Check(!snapshot.TryGetProperty("delta",out _)&&snapshot.GetProperty("messages")[0].Str("text")=="Corrected original answer","Same-sequence corrections replace stale retained messages");
+  }
+  var sliced=nextAnswer with{messages=nextAnswer.messages[1..]};
+  using(var refresh=JsonDocument.Parse(JsonSerializer.Serialize(ConversationWire.Delta(second,sliced)))){
+   var delta=refresh.RootElement;
+   Check(delta.Bool("delta")&&delta.Num("firstSequence")==2&&delta.GetProperty("messages")[0].Num("sequence")==3,"A verified overlapping suffix remains incrementally deliverable");
+  }
+  var shortened=second with{messages=new[]{second.messages[0]}};
+  Check(ConversationWire.Delta(second,shortened) is Conversation,"A shorter corrected history drops stale trailing messages");
   var payload=Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(plain,10000)));using var joined=new MemoryStream();int ix=0;
   var remoteFrame=new ConsoleFrame("fixture","• The monitoring report preserves the original conversation while independently validating each response and every durable reconnect.\n  A second distinct line verifies the selected record and the active remote terminal identity.\n\n› Ask Codex to do anything\n? for shortcuts",180,6,2,4,Array.Empty<int>(),"fixture");
   Check(RemoteCodexFeed.Anchors(remoteFrame).Length==0&&RemoteCodexFeed.AnswerAnchors(remoteFrame).Single().Length==2,"Answer-only remote viewport supplies prose evidence without inventing a user question");
@@ -117,6 +166,33 @@ internal static class PublicChecks {
   Check(RemoteCodexFeed.Anchors(foldedReplyFrame with{columns=500}).SequenceEqual(new[]{foldedPrefix}),"Remote clipped request reply works when the expansion hint remains on a separate line");
   Check(RemoteCodexFeed.Anchors(foldedReplyFrame with{text=foldedReplyFrame.text.Replace("Portable…","Portable")}).Length==0,"A folded prompt without an explicit ellipsis is not promoted to complete question evidence");
   File.WriteAllLines(Path.Combine(AppContext.BaseDirectory,"public-checks.txt"),lines);
+ }
+ static void CheckHistoryPages(Action<bool,string> check){
+  static JsonElement Json(object? value)=>JsonSerializer.SerializeToElement(value);
+  var history=new Conversation("fixture-thread",Enumerable.Range(1,6000).Select(i=>new ConversationMessage("assistant","final","row "+i,i)).ToArray(),false);
+  var view=new ConversationPages();
+  var first=Json(view.Update(history,true,AnswerReadStore.Latest(history)));
+  string epoch=first.Str("historyRevision");
+  check(first.Num("historyStart")==5960&&first.Num("historyTotal")==6000&&first.GetProperty("messages").GetArrayLength()==40,
+   "A new phone receives forty recent records and a cursor for all six thousand");
+  var older=Json(view.Read("fixture-tab",history.id,epoch,5960,"request",history));
+  check(older.Num("historyStart")==5920&&older.Num("historyEnd")==5960&&older.GetProperty("messages").GetArrayLength()==40&&
+   older.GetProperty("messages")[0].Num("sequence")==5921,"Earlier pages meet the current boundary without gaps or duplicates");
+  var oldest=Json(view.Read("fixture-tab",history.id,epoch,14,"request",history));
+  check(oldest.Num("historyStart")==0&&oldest.GetProperty("messages").GetArrayLength()==14,"Older history is accessible all the way to the first record");
+  var newer=history with{messages=[..history.messages,new("user","","next",6001)]};
+  var delta=Json(view.Update(newer,false,AnswerReadStore.Latest(newer)));
+  check(delta.Bool("delta")&&delta.Str("historyRevision")==epoch&&delta.Num("historyStart")==6000&&delta.GetProperty("messages").GetArrayLength()==1,
+   "A verified append keeps the page revision and transmits only its new message");
+  var corrected=newer with{messages=[newer.messages[0] with{text="corrected"},..newer.messages.Skip(1)]};
+  check(Json(view.Read("fixture-tab",history.id,epoch,5920,"request",corrected)).Bool("retry")&&
+   Json(view.Update(corrected,false,null)).Str("historyRevision")!=epoch,"A corrected earlier line invalidates in-flight history pages");
+  var revised=Json(view.Update(corrected,true,null));
+  view.Update(null,false,null);
+  check(Json(view.Read("fixture-tab",history.id,revised.Str("historyRevision"),5920,"request",corrected)).Bool("retry")&&
+   Json(view.Update(corrected,false,null)).Str("historyRevision")==revised.Str("historyRevision"),"Temporary read loss pauses old page reads and recovery keeps the verified revision");
+  check(Json(ConversationWire.ForClient(null,history,true,true)).GetProperty("messages").GetArrayLength()==6000,
+   "Clients without paging retain the full legacy conversation contract");
  }
 }
 #endif

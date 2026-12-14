@@ -22,7 +22,7 @@ Invoke-Native (Join-Path $java 'java.exe') @('-Xmx128m','-cp',$attachmentClasses
 $jar=Join-Path $work 'json-20250517.jar'
 if(!(Test-Path $jar)){Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar' -OutFile $jar -UseBasicParsing}
 if((Get-FileHash $jar -Algorithm SHA256).Hash -ne '3EA61B2A06E31EDF1C91134FE9106B0EBB16628BE169F3DB75BC7A2B06B45796'){throw 'JSON-java checksum mismatch'}
-foreach($fixture in @(@('record-request-popup','PopupJvm'),@('notification-reply','NotificationReplyJvm'),@('attachment-send','AttachmentSendJvm'),@('filebox-upload','UploadJvm'),@('reading-recovery','ReadingJvm'))){
+foreach($fixture in @(@('first-window','FirstWindowJvm'),@('record-request-popup','PopupJvm'),@('notification-reply','NotificationReplyJvm'),@('attachment-send','AttachmentSendJvm'),@('filebox-upload','UploadJvm'),@('reading-recovery','ReadingJvm'))){
  $out=Join-Path $work ($fixture[0]+'-'+[Guid]::NewGuid().ToString('N'));New-Item -ItemType Directory $out|Out-Null
  Invoke-Native $Python @((Join-Path $root ('tests/release-fixtures/'+$fixture[0]+'/extract.py')),$root,$out)
  $files=@(Get-ChildItem $out -Recurse -Filter '*.java' | ForEach-Object {'"'+$_.FullName.Replace('\','/')+'"'})

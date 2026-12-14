@@ -58,8 +58,13 @@ public final class ScenarioJvm {
    }
   });
   scenario("late success from another tab keeps identical new draft",()->{
-   MainActivity a=new MainActivity();a.selectedId="tab-b";a.terminal.thread="thread-b";a.compose.setText("same words");
-   a.sentMessage("tab-a","thread-a","same words",true);check(a.compose.getText().equals("same words"),"another tab draft erased");
+   LinkService service=new LinkService();MainActivity a=service.viewer=new MainActivity();
+   service.readyMessage.put("messageSubmit",1);
+   a.selectedId="tab-a";a.compose.setText("same words");
+   MessageSend pending=service.messageSend;pending.start("tab-a","thread-a","same words",0);pending.fail("Waiting for confirmation");
+   a.selectedId="tab-b";a.terminal.thread="thread-b";a.compose.setText("same words");a.composeRevision++;
+   pending.result(MainActivity.obj("request",pending.request,"ok",true));
+   check(a.compose.getText().equals("same words"),"another tab draft erased");
    check(a.terminal.latestCalls==0,"another tab scrolled");
   });
   scenario("late success from an earlier conversation keeps new draft",()->{

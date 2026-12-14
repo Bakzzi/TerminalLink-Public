@@ -21,14 +21,19 @@ internal static class ConversationWire {
  internal static object? ForClient(Conversation? before,Conversation? after,bool events,bool chunks){
   // Older mobile builds do not know readOnly. Keep their established terminal
   // authority guard while still giving them every recovered message.
-  if(!chunks&&after?.readOnly==true)return DisplayText.ForDisplay(after) with{source="terminal"};
+  if(!chunks&&after is {readOnly:true})return DisplayText.ForDisplay(after)! with{source="terminal"};
   return events?Delta(before,after):DisplayText.ForDisplay(after);
  }
  internal static object? Delta(Conversation? before,Conversation? after){
   if(after==null||before==null||after.id!=before.id||!ConversationReader.IsOriginal(after)||!ConversationReader.IsOriginal(before)||after.source!=before.source||after.readState!=before.readState)return DisplayText.ForDisplay(after);
-  long last=before.messages.Select(m=>m.sequence).DefaultIfEmpty().Max();
-  if(after.messages.Length==0||after.messages[^1].sequence<last)return DisplayText.ForDisplay(after);
-  return new{after.id,after.earlierOmitted,after.requests,after.source,after.readOnly,after.readState,after.readError,after.weeklyUsage,delta=true,baseSequence=last,
-   firstSequence=after.messages[0].sequence,messages=after.messages.Where(m=>m.sequence>last).Select(DisplayText.Message).ToArray()};
+  if(before.messages.Length==0||after.messages.Length==0)return DisplayText.ForDisplay(after);
+  int keep=Array.FindIndex(before.messages,m=>m.sequence==after.messages[0].sequence);
+  if(keep<0)return DisplayText.ForDisplay(after);
+  int overlap=before.messages.Length-keep;
+  // A record can be rebuilt with the same ID and sequence positions. Android
+  // retains earlier messages when applying a delta, so their contents must agree.
+  if(overlap>after.messages.Length||!before.messages.AsSpan(keep).SequenceEqual(after.messages.AsSpan(0,overlap)))return DisplayText.ForDisplay(after);
+  return new{after.id,after.earlierOmitted,after.requests,after.source,after.readOnly,after.readState,after.readError,after.weeklyUsage,after.model,after.reasoningEffort,delta=true,baseSequence=before.messages[^1].sequence,
+   firstSequence=after.messages[0].sequence,messages=after.messages.Skip(overlap).Select(DisplayText.Message).ToArray()};
  }
 }

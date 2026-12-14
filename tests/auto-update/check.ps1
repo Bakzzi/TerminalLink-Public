@@ -13,7 +13,7 @@ $unit=Start-Process -FilePath (Join-Path $work 'old/Fixture.exe') -ArgumentList 
 if(!$unit.WaitForExit(20000) -or $unit.ExitCode -ne 0){throw 'Unit fixture failed'}
 Get-Content (Join-Path $env:TERMINALLINK_UPDATE_FIXTURE 'unit-result.txt')
 Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
-foreach($scenario in @('success','rollback','busy')){
+foreach($scenario in @('success','rollback','busy','locked-bundle')){
  $install=Join-Path $run $scenario;$queue=Join-Path $install 'automatic-updates';New-Item -ItemType Directory $queue -Force|Out-Null
  $target=Join-Path $install 'Fixture.exe';Copy-Item (Join-Path $work 'old/Fixture.exe') $target
  $zip=Join-Path $queue 'bundle.zip';$archive=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
@@ -22,7 +22,16 @@ foreach($scenario in @('success','rollback','busy')){
  [IO.File]::WriteAllText((Join-Path $queue 'release.json'),(@{product='fixture';version='0.0.2.0';sha256=$hash;size=$size;commit=('b'*40)}|ConvertTo-Json))
  if($scenario -eq 'rollback'){[IO.File]::WriteAllText((Join-Path $install 'fail-start'),'yes')}
  if($scenario -eq 'busy'){[IO.File]::WriteAllText((Join-Path $install 'busy'),'yes')}
- $env:TERMINALLINK_UPDATE_FIXTURE=$install;$process=Start-Process -FilePath $target -WindowStyle Hidden -PassThru
+ $guard=$null
+ try{
+  if($scenario -eq 'locked-bundle'){$guard=[IO.File]::Open((Join-Path $queue ($hash+'.zip')),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
+  $env:TERMINALLINK_UPDATE_FIXTURE=$install;$process=Start-Process -FilePath $target -WindowStyle Hidden -PassThru
+  if($guard){
+   $notice=Join-Path $install 'notice.txt';$until=[DateTime]::UtcNow.AddSeconds(8)
+   while(!(Test-Path $notice) -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 100}
+   if(!(Test-Path $notice) -or $process.HasExited -or (Test-Path (Join-Path $queue 'plan.json'))){throw 'The first update must defer while its verified bundle cannot be opened'}
+  }
+ }finally{if($guard){$guard.Dispose()}}
  if($scenario -eq 'busy'){
   Start-Sleep -Seconds 2
   if($process.HasExited -or (Test-Path (Join-Path $queue 'plan.json'))){throw 'Busy application was interrupted'}
@@ -34,7 +43,24 @@ foreach($scenario in @('success','rollback','busy')){
  $resultData=Get-Content $result -Raw|ConvertFrom-Json
  if($scenario -eq 'rollback'){
   if($resultData.ok -or (Get-FileHash $target).Hash -ne (Get-FileHash (Join-Path $work 'old/Fixture.exe')).Hash){throw 'Rollback failed'}
+  $resumed=Join-Path $install 'resumed.txt'
+  $recoveryDeadline=[DateTime]::UtcNow.AddSeconds(10)
+  do{
+   $stateLines=@(Get-Content -LiteralPath $resumed -ErrorAction SilentlyContinue)
+   if($stateLines -contains '0.0.1.0 {"fixture":true}'){break}
+   Start-Sleep -Milliseconds 200
+  }while([DateTime]::UtcNow -lt $recoveryDeadline)
+  if($stateLines -notcontains '0.0.2.0 {"fixture":true}' -or $stateLines -notcontains '0.0.1.0 {"fixture":true}'){
+   throw 'The replacement consumed the saved state without providing it to the rollback'
+  }
  }elseif(!$resultData.ok -or (Get-FileHash $target).Hash -ne (Get-FileHash (Join-Path $work 'new/Fixture.exe')).Hash){throw "Update failed: $($resultData.error)"}
+ $cleanupDeadline=[DateTime]::UtcNow.AddSeconds(5)
+ do{
+  $prepared=@(Get-ChildItem -LiteralPath $queue -Directory -Filter 'prepared-*')
+  if(!$prepared.Count){break}
+  Start-Sleep -Milliseconds 100
+ }while([DateTime]::UtcNow -lt $cleanupDeadline)
+ if($prepared.Count){throw "Update staging was retained after $scenario"}
  Write-Output "PASS isolated $scenario replacement and executable hash"
 }
 Write-Output "Evidence: $run"

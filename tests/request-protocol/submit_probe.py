@@ -1,0 +1,277 @@
+"""Exercise actual Windows input and a private CLI in ConPTY against a loopback-only model."""
+import argparse, ctypes as C, ctypes.wintypes as W, http.server, json, os, queue
+from pathlib import Path
+import subprocess, sys, threading, time, uuid
+from conpty import Terminal, k, H
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--codex", type=Path, required=True)
+parser.add_argument("--writer", type=Path, required=True)
+parser.add_argument("--desktop", action="store_true")
+parser.add_argument("--commands", action="store_true", help="Verify native menu transitions and actual provider settings")
+args = parser.parse_args()
+binary, writer = (p.resolve(strict=True) for p in (args.codex, args.writer))
+root = Path(__file__).resolve().parents[2] / "build" / "tests" / ("submit-" + uuid.uuid4().hex)
+home, work = root / "home", root / "workspace"
+home.mkdir(parents=True)
+work.mkdir()
+print("Isolated console", root.name, flush=True)
+env = {name: value for name, value in os.environ.items()
+       if name.upper() in {"WINDIR","SYSTEMROOT","SYSTEMDRIVE","TEMP","TMP","COMSPEC","PATH","PATHEXT","USERNAME","COMPUTERNAME","PROGRAMFILES"}}
+env.update(CODEX_HOME=str(home), TERM="xterm-256color", HOME=str(home), USERPROFILE=str(home),
+           APPDATA=str(home / "roaming"), LOCALAPPDATA=str(home / "local"))
+if subprocess.check_output([binary, "--version"], env=env, cwd=work, text=True).strip() != "codex-cli 0.163.0":
+    raise SystemExit("Review the local fixture before using a different CLI")
+calls = queue.Queue()
+settings = queue.Queue()
+
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages = [m for m in body["input"] if m.get("role") == "user"]
+        payload = [c.get("text") for c in messages[-1]["content"] if c.get("type") == "input_text"]
+        # The pinned CLI also requests a generated title after each turn.
+        # Only that documented fixture payload is excluded from the count.
+        if not (not body.get("tools") and len(payload) == 1 and
+                payload[0].startswith("Generate a concise, single-line task title")):
+            settings.put((body["model"], (body.get("reasoning") or {}).get("effort")))
+            calls.put(payload)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        def emit(value):
+            self.wfile.write(("data: " + json.dumps(value) + "\n\n").encode())
+            self.wfile.flush()
+        response = {"id": "response_" + uuid.uuid4().hex, "object": "response"}
+        emit({"type": "response.created", "response": dict(response, status="in_progress", output=[])})
+        item = {"type": "message", "id": "msg_" + uuid.uuid4().hex, "role": "assistant",
+                "content": [{"type": "output_text", "text": "Fixture received."}]}
+        for phase in ["added", "done"]:
+            emit({"type": "response.output_item." + phase, "output_index": 0, "item": item})
+        emit({"type": "response.completed", "response": dict(response, status="completed", output=[item],
+              usage={"input_tokens": 1, "output_tokens": 1, "total_tokens": 2})})
+
+provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+threading.Thread(target=provider.serve_forever, daemon=True).start()
+(home / "config.toml").write_text(f"""model = "gpt-5.1-codex"
+model_provider = "probe"
+model_reasoning_effort = "low"
+project_doc_max_bytes = 0
+check_for_update_on_startup = false
+[projects.'{work}']
+trust_level = "trusted"
+[model_providers.probe]
+name = "Isolated loopback fixture"
+base_url = "http://127.0.0.1:{provider.server_port}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+request_max_retries = 0
+stream_max_retries = 0
+[analytics]
+enabled = false
+[features]
+shell_tool = false
+""", encoding="utf-8")
+if args.commands:
+    # No real model cache, credentials or network provider. Reproduce the
+    # installed CLI's menu, including the second page of reasoning options.
+    models = []
+    for slug, label in [("gpt-6.3-astra", "GPT-6.3-Astra"), ("gpt-6.2-sol", "GPT-6.2-Sol")]:
+        levels = ["low", "medium", "high", "xhigh", "max", "ultra"]
+        if slug.endswith("astra"):
+            levels.append("persistent")
+        models.append(dict(
+            slug=slug, display_name=label, description="test", default_reasoning_level="medium",
+            supported_reasoning_levels=[dict(effort=e, description="test") for e in levels],
+            shell_type="shell_command", visibility="list", supported_in_api=True, priority=len(models),
+            base_instructions="Synthetic loopback replies", supports_reasoning_summaries=True,
+            default_reasoning_summary="auto", support_verbosity=False,
+            truncation_policy=dict(mode="tokens", limit=10000), supports_parallel_tool_calls=False,
+            experimental_supported_tools=[], input_modalities=["text"]))
+    catalog = home / "models.json"
+    catalog.write_text(json.dumps(dict(models=models)), encoding="utf-8")
+    config = home / "config.toml"
+    original = config.read_text(encoding="utf-8")
+    config.write_text(f"model_catalog_json = '{catalog}'\n" +
+                      original.replace("gpt-5.1-codex", "gpt-6.3-astra").replace('"low"', '"xhigh"'),
+                      encoding="utf-8")
+
+tui = Terminal([sys.executable, str(Path(__file__).resolve().with_name("tui_entry.py")),
+                str(binary), "--no-daemon", "--no-alt-screen", "-s", "read-only", "-a", "never"], work, env)
+agent = None
+try:
+    for _ in range(70):
+        time.sleep(.1)
+        if b"to do anything" in b"".join(tui.chunks) or b"shortcuts" in b"".join(tui.chunks):
+            break
+        if not tui.alive():
+            raise RuntimeError("isolated CLI exited during startup")
+    assert tui.alive()
+    time.sleep(.3)
+    times = [C.c_ulonglong() for _ in range(4)]
+    k.GetProcessTimes.argtypes = [H] + [C.POINTER(C.c_ulonglong)] * 4
+    if not k.GetProcessTimes(tui.pi.process, *[C.byref(t) for t in times]):
+        raise C.WinError()
+    started = times[0].value + 504911232000000000
+    agent = subprocess.Popen([str(writer), "--console-agent", str(tui.pi.pid), str(started)] +
+                             ([] if args.desktop else ["Full" if args.commands else "None"]), cwd=work, env=env,
+                             creationflags=subprocess.CREATE_NO_WINDOW,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    receipts = queue.Queue()
+    frames = []
+    def observe():
+        for line in agent.stdout:
+            data = json.loads(line)
+            if args.commands and "frame" in data:
+                frames.append(data["frame"]["text"])
+            if "notificationResult" in data or "error" in data:
+                receipts.put(data)
+    threading.Thread(target=observe, daemon=True).start()
+    if args.commands:
+        def write(op, **payload):
+            agent.stdin.write((json.dumps(dict(op=op, **payload)) + "\n").encode())
+            agent.stdin.flush()
+
+        def wait_view(fragment, after=0):
+            for _ in range(90):
+                if len(frames) > after and fragment in frames[-1]:
+                    return
+                time.sleep(.05)
+            raise AssertionError("missing CLI view: " + fragment)
+
+        def control(text, marker=None):
+            before = len(frames)
+            nonce = str(uuid.uuid4())
+            started = time.monotonic()
+            write("notificationInput", kind="codexCommand", text=text, request=nonce)
+            result = receipts.get(timeout=12)
+            assert result.get("notificationResult") == nonce and result.get("ok"), (result, frames[-1][-650:])
+            if marker:
+                wait_view(marker, before)
+            if text != "/compact":
+                assert calls.empty(), "command reached model as a prompt"
+            print("PASS native control", text, flush=True)
+            if text.startswith("/model "):
+                print("Verified setting receipt in %.1f ms" % ((time.monotonic() - started) * 1000), flush=True)
+                return result.get("setting")
+            assert result.get("setting") is None
+
+        def close_popup(key):
+            before = len(frames)
+            write("key", key=key)
+            wait_view("Ask Codex to do anything", before)
+            assert "esc close" not in frames[-1]
+
+        wait_view("Ask Codex to do anything")
+        # The CLI stores its screen reader detection on first launch.
+        initial_config = config.read_bytes()
+        for i, (intent, model, effort) in enumerate([
+            ("/model gpt-6.2-sol", "gpt-6.2-sol", "medium"),
+            ("/model gpt-6.3-astra", "gpt-6.3-astra", "medium"),
+            ("/model --reasoning=high", "gpt-6.3-astra", "high"),
+            ("/model gpt-6.2-sol --reasoning=xhigh", "gpt-6.2-sol", "xhigh"),
+            ("/model --reasoning=max", "gpt-6.2-sol", "max"),
+        ]):
+            receipt = control(intent)
+            assert receipt and receipt["confirmedAt"] > 0 and (receipt["model"], receipt["effort"]) == (model, effort), receipt
+            prompt = "check-" + str(i)
+            nonce = str(uuid.uuid4())
+            write("notificationInput", kind="nativeMessage" if args.desktop else "message", request=nonce, text=prompt)
+            result = receipts.get(timeout=10)
+            assert result.get("ok") and result.get("notificationResult") == nonce, result
+            assert calls.get(timeout=6) == [prompt]
+            observed = settings.get(timeout=1)
+            assert observed == (model, effort), (observed, model, effort)
+            time.sleep(.55)
+            print("PASS next turn", *observed, flush=True)
+        assert config.read_bytes() == initial_config, "changed global model defaults"
+        control("/status", "Token usage:")
+        control("/help", "? / esc close")
+        close_popup("ESC")
+        control("/model", "Select Model and Effort")
+        close_popup("ESC")
+        control("/diff", "q close")
+        close_popup("Q")
+        control("/resume", "Resume a previous session")
+        close_popup("ESC")
+        control("/compact")
+        # Native compact sends its own summary prompt. Confirm its actual
+        # transcript effect as well as absence of any slash command turn.
+        summary = calls.get(timeout=6)
+        assert summary and not any(s.startswith("/") for s in summary), summary
+        for _ in range(50):
+            records = [json.loads(line) for path in (home / "sessions").rglob("*.jsonl")
+                       for line in path.read_text(encoding="utf-8").splitlines() if line.endswith("}")]
+            if any(r["type"] == "compacted" for r in records):
+                break
+            time.sleep(.1)
+        assert any(r["type"] == "compacted" for r in records), "no native compaction"
+        prompts = [part["text"] for r in records if r["type"] == "event_msg"
+                   and r["payload"]["type"] == "item_completed" and r["payload"]["item"]["type"] == "UserMessage"
+                   for part in r["payload"]["item"]["content"] if part["type"] == "text"]
+        assert prompts == ["check-" + str(i) for i in range(5)] and calls.empty(), prompts
+        print("PASS session-only settings and no leaked command prompts", flush=True)
+        sys.exit(0)
+    history = []
+    def expect(text, channel):
+        received = calls.get(timeout=6)
+        assert received == [text], "loopback user text changed"
+        time.sleep(.55)
+        history.append(text)
+        assert calls.empty(), "extra model input"
+        persisted = [json.loads(line)["text"] for line in (home / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert persisted == history, "unexpected CLI submission history"
+        print("PASS", channel, "one turn and one exact history entry, chars", len(text), flush=True)
+
+    for text in ["첫 질문입니다", "둘째 질문입니다\n한글과 English 🐱", "같은 문장", "같은 문장"]:
+        nonce = str(uuid.uuid4())
+        message = dict(op="notificationInput", kind="nativeMessage" if args.desktop else "message",
+                       request=nonce, text=text)
+        agent.stdin.write((json.dumps(message) + "\n").encode())
+        agent.stdin.flush()
+        result = receipts.get(timeout=10)
+        if result.get("notificationResult") != nonce or not result.get("ok"):
+            raise AssertionError(str(result)[:160])
+        expect(text, writer.name)
+    # Windows ConPTY is sensitive to incomplete escape sequences. Model the
+    # writer with whole paste frames and a separate Enter, then measure two
+    # negative controls without ever sending a second Enter into the draft.
+    text = "지연된 입력\n한 번만 제출"
+    packet = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~"
+    tui.write(packet)
+    time.sleep(.35)
+    tui.write(b"\r")
+    expect(text, "VT complete frame with separated Enter")
+
+    # Deliberately bypass the writer for the last input. These controls
+    # measure platform-dependent behavior; neither is acceptance evidence.
+    if args.desktop:
+        for i in range(0, len(packet), 3):
+            tui.write(packet[i:i + 3])
+        time.sleep(.35)
+        tui.write(b"\r")
+    else:
+        tui.write(packet + b"\r")
+    try:
+        received = calls.get(timeout=2)
+        result = "accepted" if received == [text] else "altered"
+    except queue.Empty:
+        result = "no submission observed"
+    print("CONTROL", "split marker" if args.desktop else "coalesced Enter", result, flush=True)
+finally:
+    if agent is not None and agent.poll() is None:
+        agent.stdin.close()
+        try:
+            agent.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            agent.terminate()
+            agent.wait(timeout=4)
+    tui.close()
+    provider.shutdown()
+    provider.server_close()

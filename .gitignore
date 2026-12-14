@@ -72,6 +72,7 @@
 !/tests/request-lifecycle/check.ps1
 !/tests/request-protocol/
 !/tests/request-protocol/probe.py
+!/tests/request-protocol/submit_probe.py
 !/tests/request-protocol/conpty.py
 !/tests/request-protocol/tui_entry.py
 !/tests/auto-update/
@@ -178,6 +179,9 @@
 !/host/OrderedNativeInput.cs
 
 !/android/src/com/terminallink/remote/RequestCompletions.java
+!/tests/release-fixtures/first-window/
+!/tests/release-fixtures/first-window/extract.py
+!/tests/release-fixtures/first-window/FirstWindowJvm.java
 !/tests/release-fixtures/attachment-send/
 !/tests/release-fixtures/attachment-send/extract.py
 !/tests/release-fixtures/attachment-send/AttachmentSendJvm.java
@@ -189,6 +193,12 @@
 !/tests/release-fixtures/reading-recovery/
 !/tests/release-fixtures/reading-recovery/extract.py
 !/tests/release-fixtures/reading-recovery/ReadingJvm.java
+
+!/tests/release-fixtures/filebox-upload/RemoteFilesJvm.java
+!/tests/release-fixtures/notification-reply/AnswerReadSyncJvm.java
+!/tests/release-fixtures/notification-reply/LinkLifecycleJvm.java
+!/tests/release-fixtures/notification-reply/os/android/app/job/
+!/tests/release-fixtures/notification-reply/os/android/app/job/JobScheduler.java
 
 # Local reports and machine-specific validation are not published.
 /docs/releases/*.json

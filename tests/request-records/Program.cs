@@ -27,6 +27,9 @@ internal static class Program {
   User(reply);Check(Count==1&&feed.Snapshot!.requests![0].id=="two:0","a structured answer retires only its exact question and preserves the other pending question");
   User("<send_user_message_question_reply>broken</send_user_message_question_reply>");Check(Count==1,"malformed answer envelopes cannot retire another question");
   User("> Question two\n\nTwo");Check(Count==0,"legacy quoted question replies still retire their matching request");
+  Reset();Question("one");Question("two");
+  User(reply.Replace("[{","[{\"answer\":\"malformed sibling\",\"questionItemId\":\"broken\"},{",StringComparison.Ordinal));
+  Check(Count==1&&feed.Snapshot!.requests![0].id=="two:0","a malformed sibling cannot keep a valid answered request in the original pending list");
   Reset();Record(new{type="event_msg",payload=new{type="item_completed",turn_id="turn",item=new{id="format",delivery="async",questions=new[]{new{title="Question with\n\ntwo paragraphs",options=new[]{"One"}}}}}});Question("other");
   string formatted="<send_user_message_question_reply>"+JsonSerializer.Serialize(new[]{new{question="Question with  two paragraphs",answer="One",questionItemId=JsonSerializer.Serialize(new object[]{"request_user_input_async","format",0})}})+"</send_user_message_question_reply>";
   User(formatted);Check(Count==1&&feed.Snapshot!.requests![0].id=="other:0","a reply with flattened paragraph whitespace retires only its exact question");
@@ -40,6 +43,78 @@ internal static class Program {
   Record(new{type="response_item",payload=new{type="message",role="assistant",phase="commentary",content=new[]{new{type="output_text",text="I am still working"}}}});Check(Count==1,"assistant progress does not cancel the question");
   Record(new{type="response_item",payload=new{type="message",role="user",content=new[]{new{type="input_image",image_url="fixture"}}}});
   Check(Count==0,"accepted image-only user input also supersedes outstanding questions");
+  Discovery();
+ }
+ static void Discovery(){
+  var scope=Directory.CreateTempSubdirectory("TerminalLinkRecordIndex-");
+  try{
+   string sessions=Path.Combine(scope.FullName,"sessions"),locks=Path.Combine(scope.FullName,"locks");
+   string date=Path.Combine(sessions,"2026","12","14");Directory.CreateDirectory(date);Directory.CreateDirectory(locks);
+   const int archive=256,lockCount=32,ticks=30,tabs=8;
+   for(int i=0;i<archive;i++)File.WriteAllText(Path.Combine(date,$"rollout-fixture-{Guid.NewGuid():D}.jsonl"),"");
+   for(int i=0;i<lockCount;i++)File.WriteAllText(Path.Combine(locks,$"{Guid.NewGuid():D}.lock"),"");
+   long clock=0;
+   using var index=new CodexPathIndex(sessions,"rollout-*.jsonl",true,()=>clock,watch:false);
+   using var lockIndex=new CodexPathIndex(locks,"*.lock",false,()=>clock,watch:false);
+   var initial=index.Read();var initialLocks=lockIndex.Read();
+   for(int poll=0;poll<ticks;poll++){
+    clock=poll*2000;
+    for(int tab=0;tab<tabs+1;tab++)if(!ReferenceEquals(initial,index.Read()))throw new Exception("unchanged rollout index rebuilt");
+    if(!ReferenceEquals(initialLocks,lockIndex.Read()))throw new Exception("unchanged writer lock index rebuilt");
+   }
+   Check(initial.Complete&&initialLocks.Complete&&index.Scans==1&&lockIndex.Scans==1&&index.ScannedPaths==archive&&lockIndex.ScannedPaths==lockCount,
+    "eight tabs and daemon reuse one traversal of each unchanged index over thirty polls");
+   Console.WriteLine($"METRIC rollout scans {ticks*(tabs+1)} -> {index.Scans}, visited paths {ticks*(tabs+1)*archive} -> {index.ScannedPaths}; lock scans {ticks} -> {lockIndex.Scans}, visited paths {ticks*lockCount} -> {lockIndex.ScannedPaths}");
+
+   var createdId=Guid.NewGuid();string created=Path.Combine(date,$"rollout-new-{createdId:D}.jsonl");File.WriteAllText(created,"");
+   index.Notice(created,null);
+   Check(index.Read().ByThread[createdId].SequenceEqual([created])&&index.Scans==1,"new record appears from watcher event without a full scan");
+   string moved=Path.Combine(date,$"rollout-moved-{createdId:D}.jsonl");File.Move(created,moved);index.Notice(moved,created);
+   Check(index.Read().ByThread[createdId].SequenceEqual([moved])&&index.Scans==1,"rename and replacement paths do not leave old candidates");
+   File.Delete(moved);index.Notice(null,moved);
+   Check(!index.Read().ByThread.ContainsKey(createdId),"deleted record leaves the index");
+
+   var missedId=Guid.NewGuid();string missed=Path.Combine(date,$"rollout-missed-{missedId:D}.jsonl");File.WriteAllText(missed,"");
+   Check(!index.Read().ByThread.ContainsKey(missedId),"missed watcher signal does not report a nonexistent observation");
+   clock=90000;
+   Check(index.Read().ByThread[missedId].Single()==missed&&index.Scans==2,"low frequency reconciliation recovers a missed watcher signal");
+   var reconciled=index.Read();File.AppendAllText(initial.Paths[0],"synthetic append\n");clock=180000;
+   Check(ReferenceEquals(reconciled,index.Read())&&index.Scans==3,"an append does not restart direct candidate batches when reconciliation sees the same paths");
+   using var liveWatcher=new CodexPathIndex(sessions,"rollout-*.jsonl",true);
+   _=liveWatcher.Read();var liveId=Guid.NewGuid();string live=Path.Combine(date,$"rollout-live-{liveId:D}.jsonl");File.WriteAllText(live,"");
+   Check(SpinWait.SpinUntil(()=>liveWatcher.Read().ByThread.ContainsKey(liveId),TimeSpan.FromSeconds(3))&&liveWatcher.Scans==1,
+    "filesystem watcher discovers a real new file without recursive reconciliation");
+   string lateRoot=Path.Combine(scope.FullName,"late-root");
+   using var startup=new CodexPathIndex(lateRoot,"rollout-*.jsonl",true,()=>clock,watch:false);
+   Check(!startup.Read().Complete,"a session folder absent at startup never claims complete discovery");
+   Directory.CreateDirectory(lateRoot);File.WriteAllText(Path.Combine(lateRoot,$"rollout-start-{liveId:D}.jsonl"),"");
+   clock+=3000;
+   Check(startup.Read().Complete&&startup.Read().ByThread.ContainsKey(liveId),"discovery recovers when a new Codex session folder appears after startup");
+
+   var old=initial.Paths[0];var newer=initial.Paths[^1];var active=old;
+   const int samePid=511;var incomplete=initial.Paths[200];
+   string? Metadata(string p)=>CodexPathIndex.Thread(p)?.ToString();
+   int[]? Ownership(string[] p)=>p.Contains(active)?[samePid]:[];
+   var search=new DirectDiscovery();
+   Check(search.Find(initial,null,[samePid],Metadata,Ownership)==null,"a candidate in a partial first batch cannot establish a new binding");
+   Check(search.Find(initial,null,[samePid],Metadata,Ownership)?.Path==old,"full direct owner scan selects its unique verified rollout");
+   active=newer;
+   Check(search.Find(initial,null,[samePid],Metadata,Ownership)==null&&search.Find(initial,null,[samePid],Metadata,Ownership)?.Path==newer,
+    "the same Codex process can resume a different original without starting over in the filesystem");
+   int[]? Partial(string[] p)=>p.Contains(incomplete)?null:Ownership(p);
+   Check(search.Find(initial,null,[samePid],Metadata,Partial)==null&&search.Find(initial,null,[samePid],Metadata,Partial)==null&&search.Complete,
+    "unreadable ownership of a competing file never binds from a partial result");
+   int[]? Duplicate(string[] p)=>p.Contains(old)||p.Contains(newer)?[samePid]:[];
+   Check(search.Find(initial,null,[samePid],Metadata,Duplicate)==null&&search.Find(initial,null,[samePid],Metadata,Duplicate)==null,
+    "two owned direct records remain ambiguous");
+   string? Denied(string p)=>p==old?throw new UnauthorizedAccessException():Metadata(p);
+   Check(search.Find(initial,null,[samePid],Denied,Duplicate)==null&&search.Find(initial,null,[samePid],Denied,Duplicate)==null,
+    "an owned record whose header is inaccessible blocks a competing new binding");
+   var exact=CodexPathIndex.Thread(newer);
+   Check(search.Find(initial,exact,[samePid],Metadata,Ownership)?.Path==newer,
+    "an explicit thread checks only its indexed path and authenticates actual ownership");
+   Check(search.Find(initial with{Complete=false},exact,[samePid],Metadata,Ownership)==null,"an incomplete directory index cannot grant input or new binding authority");
+  }finally{scope.Delete(true);}
  }
 }
 internal static class JsonStrings {

@@ -9,16 +9,41 @@ final class RecordRequest {
  static RecordRequest first(JSONObject conversation){
   return find(conversation,"");
  }
+ static List<RecordRequest> pending(JSONObject conversation){
+  JSONArray requests=requestArray(conversation);
+  if(requests==null)return null;
+  List<RecordRequest> result=new ArrayList<>(requests.length());
+  Set<String> ids=new HashSet<>();
+  String thread=conversation.optString("id");
+  for(int i=0;i<requests.length();i++){
+   RecordRequest request=parse(thread,requests.optJSONObject(i));
+   if(request==null||!ids.add(request.id))return null;
+   result.add(request);
+  }
+  return result;
+ }
  static RecordRequest find(JSONObject conversation,String id){
-  if(!ConversationStatus.available(conversation)||conversation.optString("id").isEmpty())return null;
-  JSONArray requests=conversation.optJSONArray("requests");if(requests==null||requests.length()==0)return null;
-  JSONObject q=null;for(int i=0;i<requests.length();i++){JSONObject candidate=requests.optJSONObject(i);if(candidate!=null&&(id.isEmpty()||id.equals(candidate.optString("id")))){q=candidate;break;}}
+  JSONArray requests=requestArray(conversation);
+  if(requests==null)return null;
+  String thread=conversation.optString("id");
+  for(int i=0;i<requests.length();i++){
+   JSONObject candidate=requests.optJSONObject(i);
+   if(candidate==null||!id.isEmpty()&&!id.equals(candidate.optString("id")))continue;
+   RecordRequest request=parse(thread,candidate);
+   if(request!=null||!id.isEmpty())return request;
+  }
+  return null;
+ }
+ private static JSONArray requestArray(JSONObject conversation){
+  return ConversationStatus.available(conversation)&&!conversation.optString("id").isEmpty()?conversation.optJSONArray("requests"):null;
+ }
+ private static RecordRequest parse(String thread,JSONObject q){
   if(q==null||q.optString("id").isEmpty()||q.optString("title").trim().isEmpty())return null;
   List<String> choices=new ArrayList<>();JSONArray options=q.optJSONArray("options");
   if(options!=null)for(int i=0;i<options.length();i++){Object v=options.opt(i);if(!(v instanceof String)||((String)v).trim().isEmpty())return null;choices.add((String)v);}
-  return new RecordRequest(conversation.optString("id"),q.optString("id"),q.optString("title"),choices);
+  return new RecordRequest(thread,q.optString("id"),q.optString("title"),choices);
  }
- String key(){return thread+"\n"+id+"\n"+title+"\n"+String.join("\n",choices);}
+ String key(){return new JSONArray(Arrays.asList(thread,id,title,new JSONArray(choices))).toString();}
  RequestPrompt prompt(int selected){
   List<String> options=new ArrayList<>(choices);if(!options.isEmpty())options.add("직접 입력");
   return new RequestPrompt("추가 질문",title,options,options.isEmpty()?-1:selected,options.isEmpty()||selected==choices.size(),true,"",true);

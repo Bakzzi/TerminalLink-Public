@@ -32,7 +32,7 @@ public final class UpdateInstallActivity extends Activity {
   LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER);content.setPadding(36,48,36,48);content.setBackgroundColor(0xff0c121d);
   state=new TextView(this);state.setText("업데이트를 확인하고 있습니다…");state.setTextColor(0xffdfe9f5);state.setTextSize(18);state.setGravity(Gravity.CENTER);content.addView(state);
   progress=new ProgressBar(this);content.addView(progress);
-  Button back=new Button(this);back.setText("돌아가기");back.setOnClickListener(v->onBackPressed());content.addView(back);setContentView(content);
+  Button back=new Button(this);TransferViews.round(back,0xff23374c,18);back.setText("돌아가기");back.setOnClickListener(v->onBackPressed());content.addView(back);setContentView(content);
   if(saved!=null){sessionId=saved.getInt("session",-1);fail("설치 준비가 중단됐습니다. 돌아가서 다시 시도하세요.");return;}
   try{
    if(!getPackageManager().canRequestPackageInstalls())throw new IOException("앱 설치 권한을 허용한 뒤 다시 시도하세요.");

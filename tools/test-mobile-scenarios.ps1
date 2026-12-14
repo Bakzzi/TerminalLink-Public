@@ -1,7 +1,7 @@
 param([string]$JavaHome='',[string]$Python='python')
 . (Join-Path $PSScriptRoot 'common.ps1')
 $root=Split-Path $PSScriptRoot -Parent
-$work=Join-Path $root 'build/mobile-scenarios'
+$work=Join-Path $root ('build/mobile-scenarios/'+[Guid]::NewGuid().ToString('N'))
 $jar=Join-Path $root 'build/tests/json-20250517.jar'
 if(!(Test-Path -LiteralPath $jar) -or (Get-FileHash -LiteralPath $jar).Hash -ne '3EA61B2A06E31EDF1C91134FE9106B0EBB16628BE169F3DB75BC7A2B06B45796'){throw 'Run tools/test.ps1 to obtain the verified JSON test dependency'}
 $java=Join-Path (Find-Java $JavaHome) 'bin'

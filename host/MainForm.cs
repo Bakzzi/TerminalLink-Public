@@ -14,12 +14,14 @@ internal sealed class MainForm : ConnectorForm {
  List<TerminalWindow> permitted=new();
  RemoteServer? server;
  readonly WindowShareSelection shares=new();readonly System.Windows.Forms.Timer discovery=new(){Interval=2000};
- readonly CheckBox automatic=new(){Text="새 터미널 창 자동 공유",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=ConnectorTheme.Muted,Margin=new Padding(0,4,0,8)};bool updatingWindows;
+ readonly CheckBox automatic=new(){Text="새 터미널 창 자동 공유",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=ConnectorTheme.Muted,Margin=new Padding(0,4,0,8)};bool updatingWindows,restoringAutomatic;
  string windowSignature="";
  bool updateRestored=true;
  readonly Button start=Button("연결 대기 시작");
  internal MainForm(string[]? launchArgs=null,bool preview=false){
+  bool startOnLogon=launchArgs?.Contains("--start-on-logon")==true;
   Text="TerminalLink · 연결 프로그램";Width=880;Height=810;MinimumSize=new Size(760,740);
+  if(startOnLogon)WindowState=FormWindowState.Minimized;
   var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=4};
   root.RowStyles.Add(new(SizeType.Absolute,85));root.RowStyles.Add(new(SizeType.Percent,50));root.RowStyles.Add(new(SizeType.Absolute,240));root.RowStyles.Add(new(SizeType.Percent,50));
   var heading=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1};
@@ -48,23 +50,37 @@ internal sealed class MainForm : ConnectorForm {
   endpoint.Text=string.IsNullOrWhiteSpace(identity.Config.Endpoint)?LocalAddress():identity.Config.Endpoint;port.Value=identity.Config.Port;
   shares.Automatic=identity.Config.AutoShareTerminals||launchArgs?.Contains("--auto-share")==true;
   automatic.Checked=shares.Automatic;
-  automatic.CheckedChanged+=(_,_)=>{shares.Automatic=automatic.Checked;if(shares.Automatic)shares.EnableAll(TerminalWindows.Read());identity.Config.AutoShareTerminals=shares.Automatic;identity.Save();RefreshWindows();};
+  automatic.CheckedChanged+=(_,_)=>{
+   if(restoringAutomatic)return;
+   try{identity.SaveAutoShare(automatic.Checked);}
+   catch(Exception e)when(e is IOException or UnauthorizedAccessException){
+    restoringAutomatic=true;try{automatic.Checked=shares.Automatic;}finally{restoringAutomatic=false;}
+    ConnectorDialog.Notice(this,"자동 공유 설정을 저장하지 못했습니다.");return;
+   }
+   shares.Automatic=automatic.Checked;if(shares.Automatic)shares.EnableAll(TerminalWindows.Read());RefreshWindows();
+  };
   windows.ItemCheck+=(_,e)=>{if(updatingWindows)return;shares.Check((TerminalWindow)windows.Items[e.Index],e.NewValue==CheckState.Checked);BeginInvoke((Action)UpdateAllowed);};
   start.Click+=(_,_)=>{
    if(server!=null){server.Dispose();server=null;start.Text="연결 대기 시작";state.Text="연결 대기 중지됨";return;}
    UpdateAllowed();lock(sync){if(permitted.Count==0&&!shares.Automatic){ConnectorDialog.Notice(this,"공유할 터미널을 하나 이상 체크하세요.");return;}}
-   try{identity.Config.Port=(int)port.Value;identity.Config.Endpoint=endpoint.Text.Trim();identity.Save();server=new(identity,Allowed,Approve,Log);server.Start((int)port.Value);start.Text="연결 대기 중지";state.Text="연결 대기 중 · 등록된 휴대폰만 접근";}
-   catch(Exception ex){server?.Dispose();server=null;ConnectorDialog.Notice(this,ex.Message);}
+   try{identity.SaveConnection(endpoint.Text.Trim(),(int)port.Value);StartListening();}
+   catch(Exception ex){ConnectorDialog.Notice(this,ex.Message);}
   };
   pairing.Click+=(_,_)=>{
    if(server==null){ConnectorDialog.Notice(this,"먼저 연결 대기를 시작하세요.");return;}
    if(identity.Config.PeerFingerprint!=null){ConnectorDialog.Notice(this,"이미 등록된 휴대폰이 있습니다. 교체하려면 등록을 해제하세요.");return;}
    if(string.IsNullOrWhiteSpace(endpoint.Text)||endpoint.Text.Contains('/')||endpoint.Text.Contains(' ')){ConnectorDialog.Notice(this,"공인 IP, 도메인 또는 같은 망의 PC 주소를 입력하세요.");return;}
-   string code=identity.OpenPairing(endpoint.Text.Trim(),(int)port.Value);ShowPairing(code);
+   try{string code=identity.OpenPairing(endpoint.Text.Trim(),(int)port.Value);ShowPairing(code);}
+   catch(Exception e)when(e is IOException or UnauthorizedAccessException){ConnectorDialog.Notice(this,"휴대폰 등록 설정을 저장하지 못했습니다.");}
   };
-  revoke.Click+=(_,_)=>{if(!ConnectorDialog.Confirm(this,"등록된 휴대폰의 접속 권한을 해제할까요?","등록 해제","등록 해제"))return;identity.Revoke();server?.Disconnect();UpdatePeer();Log("휴대폰 등록 해제됨");};
+  revoke.Click+=(_,_)=>{
+   if(!ConnectorDialog.Confirm(this,"등록된 휴대폰의 접속 권한을 해제할까요?","등록 해제","등록 해제"))return;
+   try{identity.Revoke();}
+   catch(Exception e)when(e is IOException or UnauthorizedAccessException){ConnectorDialog.Notice(this,"등록 해제를 저장하지 못했습니다. 기존 등록은 유지됩니다.");return;}
+   server?.Disconnect();UpdatePeer();Log("휴대폰 등록 해제됨");
+  };
   FormClosing+=(_,_)=>{discovery.Stop();discovery.Dispose();server?.Dispose();identity.Dispose();};
-  discovery.Tick+=async(_,_)=>{RefreshWindows(false);await AutomaticUpdates.Check(()=>!ContainsFocus&&OwnedForms.Length==0&&(server==null||server.UpdateIdle),SaveUpdateState,()=>{server?.PauseForUpdate();Close();},Log);};discovery.Start();
+  discovery.Tick+=async(_,_)=>{RefreshWindows(false);await AutomaticUpdates.Check(UpdateIdle,SaveUpdateState,()=>{server?.PauseForUpdate();Close();},Log);};discovery.Start();
   RefreshWindows();UpdatePeer();
   string? restored=AutomaticUpdates.Resume();
   if(restored!=null)Shown+=(_,_)=>BeginInvoke((Action)(()=>RestoreUpdateState(restored)));
@@ -77,7 +93,7 @@ internal sealed class MainForm : ConnectorForm {
     int index=-1;for(int i=0;i<windows.Items.Count;i++){var item=(TerminalWindow)windows.Items[i];if(item.Handle==handle&&item.Pid==pid&&Native.Valid(item)){index=i;break;}}
     if(index<0&&!shares.Automatic)throw new InvalidOperationException("지정한 터미널이 이미 닫혔습니다. 공유할 창을 직접 선택하세요.");
     endpoint.Text=address.ToString();port.Value=requestedPort;if(index>=0){shares.Check((TerminalWindow)windows.Items[index],true);windows.SetItemChecked(index,true);}
-    if(shares.Automatic){shares.EnableAll(TerminalWindows.Read());identity.Config.AutoShareTerminals=true;identity.Save();}
+    if(shares.Automatic){identity.SaveAutoShare(true);shares.EnableAll(TerminalWindows.Read());}
     UpdateAllowed();
     start.PerformClick();
     if(server==null)throw new InvalidOperationException("연결 대기를 시작하지 못했습니다.");
@@ -85,18 +101,39 @@ internal sealed class MainForm : ConnectorForm {
     if(launchArgs.Contains("--pair"))pairing.PerformClick();
    }catch(Exception e){ConnectorDialog.Notice(this,e.Message,"초기 설정 확인");}
   }));
+  else if(startOnLogon)Shown+=(_,_)=>BeginInvoke((Action)(()=>StartOnLogon()));
   Shown+=(_,_)=>BeginInvoke((Action)(()=>{if(updateRestored)AutomaticUpdates.Healthy();}));
  }
- sealed record UpdateWindow(long handle,int pid,long started);
- sealed record UpdateState(string endpoint,int port,bool automatic,bool serving,UpdateWindow[] windows);
+ internal static bool StartIfRegistered(Identity.Settings settings,Action startListening){
+  if(string.IsNullOrWhiteSpace(settings.PeerFingerprint))return false;
+  startListening();
+  return true;
+ }
+ void StartOnLogon(){
+  try{
+   if(StartIfRegistered(identity.Config,StartListening))Log("Windows 로그인 후 자동 연결 대기 시작");
+   else state.Text="휴대폰을 등록하면 로그인 시 자동으로 연결을 기다립니다.";
+  }catch(Exception e){state.Text="자동 연결 대기 실패 · 연결 기록을 확인하세요.";Log("자동 연결 대기 실패: "+e.Message);}
+ }
+ void StartListening(){
+  if(server!=null)return;
+  var listener=new RemoteServer(identity,Allowed,Approve,Log);
+  try{listener.Start((int)port.Value);}
+  catch{listener.Dispose();throw;}
+  server=listener;
+  start.Text="연결 대기 중지";state.Text="연결 대기 중 · 등록된 휴대폰만 접근";
+ }
+ sealed record UpdateState(string endpoint,int port,bool automatic,bool serving,WindowShareSelection.UpdateWindow[] windows);
+ // WinForms focus belongs to the UI thread and may persist while another app has the foreground.
+ bool UpdateIdle()=>Enabled&&!Native.AppIsInForeground()&&OwnedForms.Length==0&&(server==null||server.UpdateIdle);
  string SaveUpdateState(){
-  var selected=Allowed().Select(w=>new UpdateWindow(w.Handle,w.Pid,System.Diagnostics.Process.GetProcessById(w.Pid).StartTime.ToUniversalTime().Ticks)).ToArray();
+  var selected=shares.Save(TerminalWindows.Read());
   return System.Text.Json.JsonSerializer.Serialize(new UpdateState(endpoint.Text,(int)port.Value,automatic.Checked,server!=null,selected));
  }
  void RestoreUpdateState(string json){try{
   var saved=System.Text.Json.JsonSerializer.Deserialize<UpdateState>(json)??throw new IOException("Invalid update state");endpoint.Text=saved.endpoint;port.Value=saved.port;automatic.Checked=saved.automatic;
-  foreach(var w in TerminalWindows.Read())if(saved.windows.Any(old=>old.handle==w.Handle&&old.pid==w.Pid&&System.Diagnostics.Process.GetProcessById(w.Pid).StartTime.ToUniversalTime().Ticks==old.started))shares.Check(w,true);
-  RefreshWindows();if(saved.serving){start.PerformClick();if(server==null)updateRestored=false;}
+  shares.Restore(TerminalWindows.Read(),saved.windows);
+  RefreshWindows();if(saved.serving)StartListening();
  }catch(Exception e){updateRestored=false;Log("업데이트 후 연결 설정 복원 확인 필요: "+e.Message);}}
  static string LocalAddress(){try{return Dns.GetHostAddresses(Dns.GetHostName()).First(a=>a.AddressFamily==AddressFamily.InterNetwork&&!IPAddress.IsLoopback(a)).ToString();}catch{return "";}}
  static Button Button(string text)=>ConnectorTheme.Button(text);

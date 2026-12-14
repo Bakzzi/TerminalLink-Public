@@ -27,7 +27,7 @@ internal sealed class PushDelivery : IDisposable {
  internal PushDelivery(Identity identity,EventHub hub){
   this.identity=identity;this.hub=hub;file=Path.Combine(identity.DirectoryPath,"push-device.dpapi");credential=Path.Combine(identity.DirectoryPath,"push-service-account.dpapi");
   try{if(File.Exists(file))device=JsonSerializer.Deserialize<Registration>(ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser));}catch{}
-  hub.Notification=OnEvent;hub.Monitor=()=>device is {Confirmed:true}&&identity.IsTrusted(device.Peer);worker=Task.Run(Work);
+  hub.Notification=OnEvent;hub.ReadNotification=OnRead;hub.Monitor=()=>device is {Confirmed:true}&&identity.IsTrusted(device.Peer);worker=Task.Run(Work);
  }
  internal void Connected(bool active){lock(sync)connected=active;}
  internal bool Ready(string peer){lock(sync)return Configured&&device is {Confirmed:true}&&device.Peer==peer&&identity.IsTrusted(peer);}
@@ -53,13 +53,21 @@ internal sealed class PushDelivery : IDisposable {
   foreach(var item in hub.Pending(epoch,after))OnEvent(item);
  }
  void Enqueue(Registration target,object payload,bool urgent){queue.Writer.TryWrite((target,payload,urgent));}
+ void OnRead(EventHub.ReadEvent read){
+  Registration? target;lock(sync){target=device;if(target is not {Confirmed:true,Platform:"android"}||!identity.IsTrusted(target.Peer))return;}
+  long expires=DateTimeOffset.UtcNow.AddHours(12).ToUnixTimeSeconds();
+  // A read during socket parking is safe to deliver twice. It never displays a banner.
+  Enqueue(target,new{kind="answerRead",pc=identity.Fingerprint,id=read.id,thread=read.thread,sequence=read.readAnswer.sequence,digest=read.readAnswer.digest,expires},false);
+ }
  internal static string AnswerTitle(string title)=>string.Concat(title.EnumerateRunes().Take(120).Select(r=>r.ToString()));
  void OnEvent(EventHub.Notice notice){
   Registration? target;lock(sync){target=device;if(connected||target==null||!target.Confirmed||!identity.IsTrusted(target.Peer))return;}
   long expires=DateTimeOffset.UtcNow.AddHours(12).ToUnixTimeSeconds();
   foreach(var answer in notice.conversation.messages){
+   string digest=notice.answerDigests?.GetValueOrDefault(answer.sequence)??"";
+   if(digest.Length>0&&hub.Reads.Contains(notice.conversation.id,new(answer.sequence,digest)))continue;
    string text=answer.text;while(Encoding.UTF8.GetByteCount(text)>1300)text=text[..Math.Max(0,text.Length-50)];if(text.Length<answer.text.Length)text+="…";
-   Enqueue(target,new{kind="answer",pc=identity.Fingerprint,id=notice.id,thread=notice.conversation.id,repliedThrough=notice.repliedThrough,sequence=answer.sequence,title=AnswerTitle(notice.title),text,openOnly=!ConversationReader.IsOriginal(notice.conversation),nativeReply=true,expires},true);
+   Enqueue(target,new{kind="answer",pc=identity.Fingerprint,id=notice.id,thread=notice.conversation.id,repliedThrough=notice.repliedThrough,sequence=answer.sequence,digest,title=AnswerTitle(notice.title),text,openOnly=!ConversationReader.IsOriginal(notice.conversation),nativeReply=true,expires},true);
   }
   if(notice.active&&hub.Stamp(notice.id)==notice.stamp){
    var prompt=notice.prompt;
@@ -113,5 +121,5 @@ internal sealed class PushDelivery : IDisposable {
    }catch(OperationCanceledException)when(life.IsCancellationRequested){return;}catch(Exception e){Status(e.GetType().Name);await Task.Delay(TimeSpan.FromSeconds(Math.Min(300,2<<Math.Min(attempt,8))),life.Token);}
   }}catch(OperationCanceledException){}
  }
- public void Dispose(){hub.Notification=null;hub.Monitor=null;life.Cancel();queue.Writer.TryComplete();try{worker.Wait(2000);}catch{}http.Dispose();life.Dispose();}
+ public void Dispose(){hub.Notification=null;hub.ReadNotification=null;hub.Monitor=null;life.Cancel();queue.Writer.TryComplete();try{worker.Wait(2000);}catch{}http.Dispose();life.Dispose();}
 }

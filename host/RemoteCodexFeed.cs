@@ -19,7 +19,20 @@ internal static class RemoteCodexFeed {
  static readonly byte[] entropy=Encoding.UTF8.GetBytes("TerminalLink.SshRead.v1");
  internal static string BindingCacheFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TerminalLink","ssh-bindings.dpapi");
  static readonly object bindingLock=new();static readonly byte[] bindingEntropy=Encoding.UTF8.GetBytes("TerminalLink.SshBinding.v1");
- internal static Binding[] SavedBindings(){lock(bindingLock)try{var file=new FileInfo(BindingCacheFile);if(!file.Exists||file.Length>1048576)return Array.Empty<Binding>();byte[] plain=ProtectedData.Unprotect(File.ReadAllBytes(BindingCacheFile),bindingEntropy,DataProtectionScope.CurrentUser);try{return JsonSerializer.Deserialize<Binding[]>(plain)??Array.Empty<Binding>();}finally{CryptographicOperations.ZeroMemory(plain);}}catch{return Array.Empty<Binding>();}}
+ internal static Binding[] SavedBindings(){lock(bindingLock)try{var file=new FileInfo(BindingCacheFile);if(!file.Exists||file.Length>1048576)return Array.Empty<Binding>();byte[] plain=ProtectedData.Unprotect(File.ReadAllBytes(BindingCacheFile),bindingEntropy,DataProtectionScope.CurrentUser);try{return ValidBindings(plain);}finally{CryptographicOperations.ZeroMemory(plain);}}catch{return Array.Empty<Binding>();}}
+ // Some older caches contain array wrappers. A null endpoint used to make
+ // SaveBinding throw on every subsequent write, preventing cold reconnection.
+ internal static Binding[] ValidBindings(byte[] plain){
+  using var doc=JsonDocument.Parse(plain);
+  if(doc.RootElement.ValueKind!=JsonValueKind.Array)return [];
+  var candidates=new List<Binding>();
+  foreach(var item in doc.RootElement.EnumerateArray()){
+   try{
+    if(item.Deserialize<Binding>() is {endpoint:{host:{Length:>0},local:{Length:>0},pid:>0,started:>0},thread:{Length:>0},tui:{Length:>0},path:{Length:>0},stamp:{Length:>0}} b)candidates.Add(b);
+   }catch(JsonException){}
+  }
+  return candidates.GroupBy(x=>x.endpoint).Where(g=>g.Count()==1).Select(g=>g.First()).ToArray();
+ }
  static void SaveBinding(Binding binding){lock(bindingLock)try{var records=SavedBindings().Where(b=>b.endpoint.Key!=binding.endpoint.Key&&Endpoints(new[]{b.endpoint.pid}).Any(e=>e==b.endpoint)).Append(binding).ToArray();byte[] plain=JsonSerializer.SerializeToUtf8Bytes(records);try{Directory.CreateDirectory(Path.GetDirectoryName(BindingCacheFile)!);File.WriteAllBytes(BindingCacheFile+".tmp",ProtectedData.Protect(plain,bindingEntropy,DataProtectionScope.CurrentUser));File.Move(BindingCacheFile+".tmp",BindingCacheFile,true);}finally{CryptographicOperations.ZeroMemory(plain);}}catch{}}
  static readonly ConcurrentDictionary<string,Entry> entries=new();
  static readonly object profileLock=new();static Profile[] profiles=Array.Empty<Profile>();static long nextProfiles;
@@ -27,6 +40,7 @@ internal static class RemoteCodexFeed {
  internal static void Register(){using var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8);var profile=JsonSerializer.Deserialize<Profile>(input.ReadToEnd())??throw new IOException("Missing SSH read profile");if(!IPAddress.TryParse(profile.host,out _)||profile.port is <1 or >65535||profile.user.Length==0||profile.hostKey.Length==0||profile.hostKeyType.Length==0)throw new IOException("Invalid SSH read profile");using(var test=Connect(profile)){}var list=Profiles().Where(p=>p.host!=profile.host||p.port!=profile.port||p.user!=profile.user).Append(profile).ToArray();byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(list);try{Directory.CreateDirectory(Path.GetDirectoryName(profilePath)!);File.WriteAllBytes(profilePath,ProtectedData.Protect(bytes,entropy,DataProtectionScope.CurrentUser));}finally{CryptographicOperations.ZeroMemory(bytes);}}
  internal static SshClient Connect(Profile profile){var info=new PasswordConnectionInfo(profile.host,profile.port,profile.user,profile.password){Timeout=TimeSpan.FromSeconds(6)};foreach(string key in info.HostKeyAlgorithms.Keys.ToArray())if(key!=profile.hostKeyType)info.HostKeyAlgorithms.Remove(key);var client=new SshClient(info);client.HostKeyReceived+=(_,e)=>e.CanTrust=Convert.ToBase64String(SHA256.HashData(e.HostKey)).TrimEnd('=')==profile.hostKey;try{client.Connect();return client;}catch{client.Dispose();throw;}}
  internal static Conversation? Read(ConsoleFrame frame){
+  if(!frame.complete)return null;
   var registered=Profiles();if(registered.Length==0)return null;
   var endpoints=Endpoints(frame.peers).ToArray();if(endpoints.Length!=1)return null;
   var endpoint=endpoints[0];var matches=registered.Where(p=>p.host==endpoint.host&&p.port==endpoint.port).ToArray();if(matches.Length!=1)return null;
@@ -37,8 +51,19 @@ internal static class RemoteCodexFeed {
  // Complete questions require equality. An ellipsized question additionally needs
  // substantive ordered answer evidence in the same original turn, never a prefix alone.
  internal sealed record Binding(Endpoint endpoint,string path,string tui,string stamp,string thread);
+ // Only the connector creates this cursor for its private console worker.
+ // Replay from the earliest still-open question, including all subsequent
+ // answers and turn boundaries. An offset alone never authorizes input.
+ internal sealed record RequestStart(Binding binding,long position,string activeTurn);
+ internal static RequestStart? ForRequest(ConsoleFrame? frame,Conversation? chat,string thread,string item){
+  if(frame==null||chat?.source!="remote"||chat.id!=thread||chat.requests is not {Length:>0} open||
+     !open.Any(q=>q.id==item)||open.Any(q=>q.RemoteStart<=0))return null;
+  var first=open.MinBy(q=>q.RemoteStart)!;
+  try{return new(BoundTo(frame,thread),first.RemoteStart,first.RemoteTurn);}
+  catch(IOException){return null;}
+ }
  internal static Binding BoundTo(ConsoleFrame frame,string thread){
-  var endpoint=Endpoints(frame.peers).SingleOrDefault()??throw new IOException("SSH 연결을 확인할 수 없습니다.");
+  if(Endpoints(frame.peers).Take(2).ToArray() is not [var endpoint])throw new IOException("SSH 연결을 확인할 수 없습니다.");
   if(!entries.TryGetValue(endpoint.Key,out var entry)||entry.Bound is not Binding bound||bound.thread!=thread||entry.Latest?.id!=thread)throw new IOException("현재 원격 대화 기록을 확인한 뒤 다시 첨부하세요.");
   return bound;
  }
@@ -80,6 +105,7 @@ internal static class RemoteCodexFeed {
   readonly Endpoint endpoint;readonly Profile profile;readonly CancellationTokenSource life=new();
   internal volatile Conversation? Latest;internal volatile Binding? Bound;volatile ConsoleFrame? frame;long touched=Environment.TickCount64;SshClient? client;CodexFeed feed=new();
   string path="",tui="",stamp="";long offset;
+  string catalogStamp="";CodexCatalog? catalog;
   Binding? seed;internal Entry(Endpoint endpoint,Profile profile,Binding? seed){this.endpoint=endpoint;this.profile=profile;this.seed=seed;}
   internal void Start()=>_=Task.Run(Loop);
   internal void Touch(ConsoleFrame value){frame=value;Interlocked.Exchange(ref touched,Environment.TickCount64);}
@@ -89,17 +115,20 @@ internal static class RemoteCodexFeed {
     if(client?.IsConnected!=true){client?.Dispose();client=Connect(profile);}
     if(seed is Binding saved){try{Verify(client,saved);seed=null;path=saved.path;tui=saved.tui;stamp=saved.stamp;offset=0;}catch{path=tui=stamp="";offset=0;}}
     var anchors=Anchors(current);
-    string request=JsonSerializer.Serialize(new{connection=endpoint.Connection,anchors,answers=AnswerAnchors(current),path,tui,stamp,offset});
-    using var command=client.CreateCommand("python3 -c "+Quote(Script)+" "+Quote(request));command.CommandTimeout=TimeSpan.FromSeconds(20);
+    string request=JsonSerializer.Serialize(new{connection=endpoint.Connection,anchors,answers=AnswerAnchors(current),path,tui,stamp,offset,catalogStamp});
+    using var command=client.CreateCommand("python3 -c "+Quote(Script)+" "+Quote(request));command.CommandTimeout=TimeSpan.FromSeconds(offset==0?90:20);
     string output=command.Execute();if(command.ExitStatus!=0)throw new IOException("Remote history read failed");
     using var doc=JsonDocument.Parse(output);var result=doc.RootElement;
     if(!result.Bool("available")){Bound=null;Diagnostic=result.Str("reason");Latest=null;path=tui=stamp="";offset=0;feed=new();}
     else{
      string next=result.Str("stamp");long start=(long)result.Num("start");if(next!=stamp||start<offset){feed=new();Latest=null;}
      bool changed=Latest==null;
+     if(result.TryGetProperty("catalog",out var available)){
+      catalog=CodexControls.Transition(catalog,CodexControls.Catalog(available,true));catalogStamp=result.Str("catalogStamp");changed=true;
+     }
      foreach(var record in result.GetProperty("records").EnumerateArray())changed|=feed.AddRecord(Encoding.UTF8.GetBytes(record.GetRawText()));
      seed=null;Diagnostic="record-confirmed";path=result.Str("path");tui=result.Str("tui");stamp=next;offset=(long)result.Num("offset");
-     if(changed){feed.Publish();var chat=feed.Snapshot!;string identity=profile.host+":"+profile.port+":"+profile.user+":"+chat.id;Latest=chat with{id="remote:"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))),source="remote",readOnly=true};}
+     if(changed){feed.Publish();var chat=feed.Snapshot!;string identity=profile.host+":"+profile.port+":"+profile.user+":"+chat.id;Latest=chat with{id="remote:"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))),source="remote",readOnly=true,RemoteCatalog=catalog};}
      var confirmed=new Binding(endpoint,path,tui,stamp,Latest!.id);if(Bound!=confirmed)SaveBinding(confirmed);Bound=confirmed;
     }
    }catch(Exception e)when(!life.IsCancellationRequested){Diagnostic=e.GetType().Name;client?.Dispose();client=null;}
@@ -129,6 +158,24 @@ internal static class RemoteCodexFeed {
  internal const string Script="""
 import os,sys,json,pathlib,re
 request=json.loads(sys.argv[1]); connection=request['connection']; active=[]; writers=set(); answer_evidence=(0,0)
+ignored_record=re.compile(rb'^\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?(?:"ordinal"\s*:\s*[0-9]+\s*,\s*)?"type"\s*:\s*(?:"compacted"|"response_item"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:function_call|function_call_output|custom_tool_call|custom_tool_call_output|reasoning)"|"event_msg"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:exec_command_end|agent_reasoning|mcp_tool_call_end)")\s*[,}]')
+context_record=re.compile(rb'^\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?(?:"ordinal"\s*:\s*[0-9]+\s*,\s*)?"type"\s*:\s*"turn_context"\s*[,}]')
+def original_items(file,include_model=False,positions=False):
+    # Recognized tool output may be very large. Read its bytes without allocating
+    # or decoding the entire row. Older layouts still use the normal JSON reader.
+    while True:
+        start=file.tell(); line=file.readline(65536)
+        if not line:return
+        if ignored_record.match(line[:512]) or not include_model and context_record.match(line[:512]):
+            while not line.endswith(b'\n'):
+                line=file.readline(65536)
+                if not line:file.seek(start);return
+            continue
+        if not line.endswith(b'\n'):line+=file.readline()
+        if not line.endswith(b'\n'):file.seek(start);return
+        try:item=json.loads(line)
+        except ValueError:continue
+        if isinstance(item,dict) and isinstance(item.get('payload'),dict):yield (start,item) if positions else item
 def identity(p):
     return p.name+':'+(p/'stat').read_text().rsplit(')',1)[1].split()[19]
 def normal(t):
@@ -207,9 +254,9 @@ if not (len(candidates)==1 and known==candidates[0][0]) and len(explicit)!=1:
         hit=False; prefix_turn=False
         if anchors or answer_groups:
             with open(candidate[0],'rb') as f:
-                for line in f:
+                for item in original_items(f):
                     try:
-                        item=json.loads(line); p=item.get('payload',{})
+                        p=item['payload']
                         if item.get('type')=='response_item' and p.get('type')=='message':
                             if p.get('role')=='user':
                                 text='\n'.join(x.get('text','') for x in p.get('content',[]) if x.get('type')=='input_text')
@@ -230,17 +277,27 @@ if request.get('validateOnly'):
     print(json.dumps({'available':ok,'stamp':stamp if ok else '', 'id':meta['id'] if ok else ''}));sys.exit()
 if start<0 or os.stat(path).st_size<start:start=0
 records=[]
+if request.get('requestStart'):
+    if start<=0 or request.get('path')!=path or request.get('tui')!=tui or request.get('stamp')!=stamp:
+        print(json.dumps({'available':False,'reason':'request source changed'}));sys.exit()
+    records.append({'type':'session_meta','payload':{'id':meta['id']}})
 with open(path,'rb') as f:
+    if request.get('requestStart'):
+        f.seek(start-1)
+        if f.read(1)!=b'\n':
+            print(json.dumps({'available':False,'reason':'request offset changed'}));sys.exit()
     f.seek(start)
-    while True:
-        begin=f.tell(); line=f.readline()
-        if not line:break
-        if not line.endswith(b'\n'):f.seek(begin);break
-        try:item=json.loads(line)
-        except ValueError:continue
-        p=item.get('payload',{}); kind=item.get('type')
+    for position,item in original_items(f,include_model=True,positions=True):
+        p=item['payload']; kind=item.get('type')
         if kind=='session_meta':
             records.append({'type':kind,'payload':{'id':p.get('id','')}})
+        elif kind=='turn_context':
+            model=p.get('model')
+            if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}',model):model=''
+            context={'model':model}
+            effort=p.get('effort')
+            if model and effort in ('none','minimal','low','medium','high','xhigh','ultra','max','persistent'):context['effort']=effort
+            records.append({'type':kind,'payload':context})
         elif kind=='event_msg' and p.get('type')=='token_count' and isinstance(p.get('rate_limits'),dict):
             r=p['rate_limits']; windows={}
             for name in ('primary','secondary'):
@@ -251,11 +308,36 @@ with open(path,'rb') as f:
             records.append({'type':kind,'payload':{'type':p['type'],'turn_id':p.get('turn_id','')}})
         elif kind=='event_msg' and p.get('type')=='item_completed' and p.get('item',{}).get('delivery')=='async':
             q=p['item']
-            records.append({'type':kind,'payload':{'type':'item_completed','turn_id':p.get('turn_id',''),'item':{'id':q.get('id',''),'delivery':'async','questions':[{'title':x.get('title',''),'options':x.get('options',[])} for x in q.get('questions',[])]}}})
+            records.append({'type':kind,'remoteStart':position,'payload':{'type':'item_completed','turn_id':p.get('turn_id',''),'item':{'id':q.get('id',''),'delivery':'async','questions':[{'title':x.get('title',''),'options':x.get('options',[])} for x in q.get('questions',[])]}}})
         elif kind=='response_item' and p.get('type')=='message' and (p.get('role')=='user' or p.get('role')=='assistant' and p.get('phase') in ('commentary','final_answer','final')):
             # No system instructions, tools, images or credentials from unrelated sources.
             records.append({'type':kind,'payload':{'type':'message','role':p['role'],'phase':p.get('phase',''),'content':[x for x in p.get('content',[]) if x.get('type') in ('input_text','output_text','text')]}})
     end=f.tell()
-print(json.dumps({'available':True,'path':path,'tui':tui,'stamp':stamp,'start':start,'offset':end,'records':records},ensure_ascii=False))
+# Project only available options, after remote process and original ownership checks.
+# Never send prompts, provider credentials, or the cache identity itself.
+extra={}
+try:
+    import hashlib
+    directory=next(part.parent for part in pathlib.Path(path).parents if part.name=='sessions' and part.parent.name=='.codex')
+    cache=directory/'models_cache.json'
+    stat=cache.stat()
+    if cache.is_symlink() or stat.st_uid!=os.getuid() or not 0<stat.st_size<=16777216:raise ValueError()
+    token=str(stat.st_ino)+':'+str(stat.st_mtime_ns)+':'+str(stat.st_size)
+    if token!=request.get('catalogStamp'):
+        data=json.loads(cache.read_bytes())
+        key=data.get('identity')
+        digest=hashlib.sha256(key.encode()).hexdigest().upper() if isinstance(key,str) and 0<len(key)<=512 else ''
+        choices=[]
+        for option in data.get('models',[]):
+            if not isinstance(option,dict) or option.get('visibility')!='list':continue
+            slug=option.get('slug')
+            if not isinstance(slug,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',slug):continue
+            efforts=[x['effort'] for x in option.get('supported_reasoning_levels',[]) if isinstance(x,dict) and x.get('effort') in ('none','minimal','low','medium','high','xhigh','max','ultra','persistent')]
+            choices.append({'slug':slug,'efforts':efforts[:9]})
+            if len(choices)>=128:break
+        extra={'catalogStamp':token,'catalog':{'identity':digest,'models':choices}}
+except (OSError,ValueError,AttributeError,TypeError,StopIteration,RecursionError):
+    if request.get('catalogStamp'):extra={'catalogStamp':'','catalog':{}}
+print(json.dumps({'available':True,**extra,'path':path,'tui':tui,'stamp':stamp,'start':start,'offset':end,'records':records},ensure_ascii=False))
 """;
 }

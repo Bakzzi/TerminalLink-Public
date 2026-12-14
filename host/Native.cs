@@ -24,6 +24,10 @@ internal static class Native {
  [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr h,out RECT r);
  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attr,out RECT r,int size);
  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ internal static bool AppIsInForeground(){
+  IntPtr window=GetForegroundWindow();
+  return window!=IntPtr.Zero&&GetWindowThreadProcessId(window,out uint pid)!=0&&pid==Environment.ProcessId;
+ }
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,IntPtr pid);
  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();

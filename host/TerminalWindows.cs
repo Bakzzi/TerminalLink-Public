@@ -39,10 +39,21 @@ internal static class TerminalWindows {
 }
 
 internal sealed class WindowShareSelection {
+ internal sealed record UpdateWindow(long handle,int pid,long started,bool? shared=null);
  readonly HashSet<string> enabled=new(),seen=new();
  internal bool Automatic;
  internal void Check(TerminalWindow window,bool allow){string key=TerminalWindows.Key(window);seen.Add(key);if(allow)enabled.Add(key);else enabled.Remove(key);}
  internal void EnableAll(IEnumerable<TerminalWindow> windows){foreach(var w in windows)Check(w,true);}
+ internal UpdateWindow[] Save(List<TerminalWindow> windows){
+  Update(windows);
+  return windows.Select(w=>new UpdateWindow(w.Handle,w.Pid,w.Started,enabled.Contains(TerminalWindows.Key(w)))).ToArray();
+ }
+ internal void Restore(IEnumerable<TerminalWindow> windows,UpdateWindow[] saved){
+  foreach(var w in windows){
+   var previous=saved.FirstOrDefault(old=>old.handle==w.Handle&&old.pid==w.Pid&&old.started==w.Started);
+   if(previous!=null)Check(w,previous.shared??true);
+  }
+ }
  internal List<TerminalWindow> Update(List<TerminalWindow> windows){
   var live=windows.Select(TerminalWindows.Key).ToHashSet();
   enabled.RemoveWhere(k=>!live.Contains(k));seen.RemoveWhere(k=>!live.Contains(k));

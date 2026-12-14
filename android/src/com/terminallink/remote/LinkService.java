@@ -17,19 +17,28 @@ public final class LinkService extends Service {
  final Handler ui=new Handler(Looper.getMainLooper());final IBinder binder=new LocalBinder();
  static final String REQUEST_CHANNEL="codex_requests";
  NotificationReplies replies;final LinkedHashMap<String,JSONObject> conversations=new LinkedHashMap<>();final HashMap<String,String> requestDetails=new HashMap<>();
+ final AnswerReadSync answerReads=new AnswerReadSync(this);
  RequestTracker requests;final HashMap<String,Runnable> requestClear=new HashMap<>();
  RequestCompletions requestCompletions=new RequestCompletions("{}");
  final LinkedHashSet<String> watched=new LinkedHashSet<>();
  SecureClient client;SecureClient.Listener observer;MainActivity viewer;android.content.SharedPreferences state,prefs;
- EventStream events;boolean eventMode,pushReady,pushRegistering,parked,parking;Intent pendingReply;Runnable parkTask,replyConnectTimeout;
+ EventStream events;boolean eventMode,pushReady,pushRegistering,parked,parking;Intent pendingReply;Runnable parkTask,parkTimeout,replyConnectTimeout;
  ReplyCursor cursor;JSONObject readyMessage,windowsMessage,lastFrame;boolean enabled,ready,supportsWatch;
+ String pendingCreate="",pendingClose="";
+ boolean terminalCapture=true;
  String host="",pin="",token="",selectedId="";int port=49443,retries=0;Runnable retry;
  final class LocalBinder extends Binder {LinkService get(){return LinkService.this;}}
  @Override public IBinder onBind(Intent intent){return binder;}
  @Override public void onCreate(){super.onCreate();prefs=getSharedPreferences("connection",MODE_PRIVATE);state=getSharedPreferences("reply-state",MODE_PRIVATE);cursor=new ReplyCursor(state.getString("cursors","{}"));requests=new RequestTracker(state.getString("requests","{}"));selectedId=state.getString("selected","");
   requestCompletions=new RequestCompletions(state.getString("completed-requests","{}"));
   try{JSONArray a=new JSONArray(state.getString("watched","[]"));for(int i=0;i<a.length()&&i<32;i++)watched.add(a.optString(i));}catch(Exception ignored){}
-  enabled=state.getBoolean("enabled",false);parked=state.getBoolean("parked",false);events=new EventStream(this);pin=state.getString("pin","");replies=new NotificationReplies(this);updates=new AutoUpdates(this);channels();current=this;ConnectionTile.refresh();
+  enabled=state.getBoolean("enabled",false);parked=state.getBoolean("parked",false);events=new EventStream(this);pin=state.getString("pin","");PushRevocations.migrate(this,state);replies=new NotificationReplies(this);updates=new AutoUpdates(this);channels();current=this;ConnectionTile.refresh();
+  messageSend.forPc(pin);
+ }
+ JSONObject pendingMessage(String pc){try{return new JSONObject(state.getString("pending-message-v1:"+pc,""));}catch(JSONException e){return null;}}
+ boolean savePendingMessage(String pc,JSONObject item){
+  SharedPreferences.Editor edit=state.edit();String key="pending-message-v1:"+pc;
+  return (item==null?edit.remove(key):edit.putString(key,item.toString())).commit();
  }
  void channels(){
   NotificationManager nm=getSystemService(NotificationManager.class);
@@ -52,7 +61,7 @@ public final class LinkService extends Service {
  }
  @Override public int onStartCommand(Intent intent,int flags,int startId){
   if(intent!=null&&NotificationReplies.ACTION.equals(intent.getAction())){
-   if(ready&&client!=null){replies.handle(intent);return START_STICKY;}
+   if(canSend()){replies.handle(intent);return START_STICKY;}
    if(!state.getBoolean("enabled",false)){replies.handle(intent);stopSelf();return START_NOT_STICKY;}
    if(pendingReply!=null){replies.connectionFailed(intent);return START_STICKY;}
    pendingReply=intent;replies.connecting(intent);wake();
@@ -70,20 +79,22 @@ public final class LinkService extends Service {
   if(connecting){
    String nextPin=intent.getStringExtra("pin");if(nextPin==null)nextPin="";
    String oldPin=state.getString("pin","");
-   if(!oldPin.equals(nextPin)){messageSend.fail("등록된 PC가 바뀌었습니다. 전송 여부를 확인하세요.");sentMessages.clear();state.edit().putBoolean("push-confirmed",false).remove("event-epoch").remove("event-sequence").apply();events=new EventStream(this);watched.clear();conversations.clear();requestDetails.clear();requests=new RequestTracker("{}");requestCompletions=new RequestCompletions("{}");state.edit().remove("completed-requests").apply();getSystemService(NotificationManager.class).cancelAll();cursor=new ReplyCursor("{}");selectedId="";lastFrame=null;}
+   if(!oldPin.equals(nextPin)){messageSend.fail("등록된 PC가 바뀌었습니다. 전송 여부를 확인하세요.");sentMessages.clear();state.edit().putBoolean("push-confirmed",false).remove("event-epoch").remove("event-sequence").apply();events=new EventStream(this);watched.clear();conversations.clear();selection.reset();requestDetails.clear();requests=new RequestTracker("{}");requestCompletions=new RequestCompletions("{}");state.edit().remove("completed-requests").apply();getSystemService(NotificationManager.class).cancelAll();cursor=new ReplyCursor("{}");selectedId="";lastFrame=null;}
    host=intent.getStringExtra("host");port=intent.getIntExtra("port",49443);pin=nextPin;token=intent.getStringExtra("token");if(token==null)token="";
+   if(!oldPin.equals(pin))messageSend.forPc(pin);
    state.edit().putBoolean("enabled",true).putString("host",host).putInt("port",port).putString("pin",pin).apply();save();
   }else{host=state.getString("host","");port=state.getInt("port",49443);pin=state.getString("pin","");token="";}
   connect();return START_STICKY;
  }
  void connect(){
-  if(!enabled)return;getSystemService(android.app.job.JobScheduler.class).cancel(PushRegistrationJob.ID);getSharedPreferences("push-state",MODE_PRIVATE).edit().putBoolean("disablePending",false).apply();if(retry!=null){ui.removeCallbacks(retry);retry=null;}if(client!=null)client.close();
-  cancelRequestTimers();parked=false;parking=false;pushReady=false;pushRegistering=false;state.edit().putBoolean("parked",false).apply();ready=false;readyMessage=null;windowsMessage=null;lastFrame=null;conversations.clear();
+  pendingCreate=pendingClose="";
+  if(!enabled)return;cancelParkTimeout();PushRegistrationJob.connectionStarting(this,pin);if(retry!=null){ui.removeCallbacks(retry);retry=null;}if(client!=null){client.close();messageSend.fail("연결 상태가 바뀌었습니다. 전송 여부를 확인하세요.");}
+  cancelRequestTimers();parked=false;parking=false;pushReady=false;pushRegistering=false;state.edit().putBoolean("parked",false).apply();ready=false;readyMessage=null;windowsMessage=null;lastFrame=null;conversations.clear();selection.reset();answerReads.connectionChanged();
   ConnectionTile.refresh();getSystemService(NotificationManager.class).notify(CONNECTION_ID,connectionNotification());
   if(observer!=null)observer.json(MainActivity.obj("type","connecting"));
   final SecureClient[] current=new SecureClient[1];
   current[0]=new SecureClient(host,port,pin,token,new SecureClient.Listener(){
-   public void json(JSONObject j){ui.post(()->{if(client==current[0])receive(j);});}
+   public void json(JSONObject j){if(updates.receiveDownload(current[0],j))return;ui.post(()->{if(client==current[0])receive(j);});}
    public void frame(byte[] bytes){ui.post(()->{if(client==current[0]&&observer!=null)observer.frame(bytes);});}
    public void ended(String reason){ui.post(()->{if(client!=current[0])return;client=null;ready=false;readyMessage=null;ConnectionTile.refresh();cancelRequestTimers();getSystemService(NotificationManager.class).notify(CONNECTION_ID,connectionNotification());
     messageSend.fail("연결이 끊겼습니다. 전송 여부를 확인한 뒤 다시 시도하세요.");updates.disconnected();if(observer!=null)observer.ended(reason);
@@ -94,39 +105,69 @@ public final class LinkService extends Service {
  }
  void receive(JSONObject j){
   String type=j.optString("type");
+  if((type.equals("terminalCreated")||type.equals("terminalCreateError"))&&pendingCreate.equals(j.optString("request")))pendingCreate="";
+  if((type.equals("terminalClosed")||type.equals("terminalCloseError"))&&pendingClose.equals(j.optString("request")))pendingClose="";
   if(type.startsWith("update")){updates.message(j);return;}
-  if(events!=null&&events.receive(j))return;
+   if(events!=null&&events.receive(j)){refreshTabBadges();return;}
+   if(type.equals("historyPage")){receiveHistoryPage(j);return;}
+   if(type.equals("answerReadAck")){answerReads.acknowledged(j);return;}
+  if(type.equals("answerRead")){if(!j.optString("id").isEmpty())answerReads.received(j.optString("thread"),j.optJSONObject("readAnswer"));return;}
   if(type.equals("notificationResult")){requestResult(j);schedulePark();return;}
+  if(type.equals("messageStatusResult")){messageSend.result(j);schedulePark();return;}
   if(type.equals("pushStatus")){pushReady=j.optBoolean("ready");if(pushReady){state.edit().putBoolean("push-confirmed",true).apply();schedulePark();}return;}
   if(type.equals("parked")){
-   parking=false;if(!j.optBoolean("ok"))return;
+   if(!parking)return;
+   cancelParkTimeout();parking=false;
+   if(!j.optBoolean("ok")){
+    pushReady=false;
+    resumePendingReply();
+    viewState();
+    if(observer!=null&&readyMessage!=null){observer.json(readyMessage);if(windowsMessage!=null)observer.json(windowsMessage);}
+    return;
+   }
    parkLocally();
-   if(viewer!=null&&viewer.resumed)wake();return;
+   if(pendingReply!=null||viewer!=null&&viewer.resumed)wake();return;
   }
   if(type.equals("ready")){
-   ready=true;ConnectionTile.refresh();retries=0;token="";readyMessage=j;updates.connected(j.optInt("updates")==1);eventMode=j.optInt("events")==1;viewState();supportsWatch=j.optInt("replyWatch")==1;
+    ready=true;selection.reset();lastFrame=null;pendingHistory=null;historyBase=null;historySession="";ConnectionTile.refresh();retries=0;token="";readyMessage=j;answerReads.ready(j.optInt("answerReadSync")==1);updates.connected(j.optInt("updates")==1);eventMode=j.optInt("events")==1;viewState();supportsWatch=j.optInt("replyWatch")==1;
    prefs.edit().putString("host",host).putInt("port",port).putString("pin",pin).apply();
+   messageSend.check();
    PushClient.register(this);
    replies.recover();
-   if(pendingReply!=null){Intent queued=pendingReply;pendingReply=null;if(replyConnectTimeout!=null)ui.removeCallbacks(replyConnectTimeout);replyConnectTimeout=null;replies.handle(queued);}
+   resumePendingReply();
    schedulePark();
    getSystemService(NotificationManager.class).notify(CONNECTION_ID,connectionNotification());
   }else if(type.equals("windows")){
    JSONArray windows=j.optJSONArray("windows");if(windows==null)return;
    HashSet<String> allowed=new HashSet<>();for(int i=0;i<windows.length();i++)allowed.add(windows.optJSONObject(i).optString("id"));
    String desired=j.optString("selectId",selectedId);if(desired.isEmpty()||desired.equals("null"))desired=selectedId;
-   if(!allowed.contains(desired))desired=windows.length()>0?windows.optJSONObject(0).optString("id"):"";
-   if(!selectedId.equals(desired))lastFrame=null;selectedId=desired;
-   try{j.put("selectId",selectedId);}catch(Exception ignored){}windowsMessage=j;
+   boolean choose=windows.length()>0&&desired.isEmpty()&&(j.optBoolean("chooseTab")||windowsMessage!=null&&windowsMessage.optBoolean("chooseTab"));
+   if(!allowed.contains(desired))desired=windows.length()>0&&!choose?windows.optJSONObject(0).optString("id"):"";
+   chooseView(desired,j.optBoolean("selectionTokens"));selectedId=desired;
+   try{j.put("selectId",selectedId);j.put("chooseTab",choose);}catch(Exception ignored){}windowsMessage=j;
    requestCompletions.retain(allowed);watched.retainAll(allowed);conversations.keySet().retainAll(allowed);requestDetails.keySet().retainAll(allowed);for(String id:new ArrayList<>(requests.active.keySet()))if(!allowed.contains(id))clearRequest(id);save();
    if(!selectedId.isEmpty())send(MainActivity.obj("op","select","id",selectedId));
    if(supportsWatch){for(String id:new ArrayList<>(watched))send(MainActivity.obj("op","watchReplies","id",id));for(int i=0;i<windows.length()&&i<32;i++)watch(windows.optJSONObject(i).optString("id"));}
    if(eventMode)events.subscribe();
   }else if(type.equals("terminalText")){
-   String id=j.optString("id");JSONObject conversation=j.optJSONObject("conversation");
-   if(conversation!=null&&conversation.optBoolean("delta"))try{conversation=EventStream.merge(lastFrame==null?null:lastFrame.optJSONObject("conversation"),conversation);j.put("conversation",conversation);}catch(JSONException e){send(MainActivity.obj("op","viewState","visible",false));viewState();return;}
+    String id=j.optString("id");if(!id.equals(selectedId)||!selection.accepts(j))return;
+    JSONObject conversation=j.optJSONObject("conversation");
+    if(conversation!=null)try{
+     boolean paged=!conversation.optString("historyRevision").isEmpty();
+     JSONObject base=paged&&historySession.equals(id)?historyBase:lastFrame==null?null:lastFrame.optJSONObject("conversation");
+     conversation=HistoryPages.merge(base,conversation);
+     if(paged){historyBase=conversation;historySession=id;}
+     j.put("conversation",conversation);
+    }catch(JSONException e){send(MainActivity.obj("op","viewState","visible",false));viewState();return;}
+   JSONObject receipt=j.optJSONObject("readAnswer");
+   if(receipt!=null){
+    JSONObject verified=conversation;
+    if(verified==null&&lastFrame!=null&&id.equals(lastFrame.optString("id")))verified=lastFrame.optJSONObject("conversation");
+    String readThread=j.optString("readThread");
+    if(ConversationStatus.available(verified)&&readThread.equals(verified.optString("id")))answerReads.received(readThread,receipt);
+   }
    if(conversation!=null)observe(id,j.optString("title"),conversation);
-   watch(id);if(readyMessage==null||readyMessage.optInt("requestWatch")!=1)observeRequest(id,j.optString("title"),j.optString("text"));
+   watch(id);if(!eventMode&&(readyMessage==null||readyMessage.optInt("requestWatch")!=1))observeRequest(id,j.optString("title"),j.optString("text"));
    if(id.equals(selectedId)){
     JSONObject cached=j;
     if(!j.has("conversation")&&lastFrame!=null&&lastFrame.has("conversation"))try{cached=new JSONObject();Iterator<String> fields=j.keys();while(fields.hasNext()){String field=fields.next();cached.put(field,j.get(field));}cached.put("conversation",lastFrame.get("conversation"));}catch(Exception ignored){}
@@ -137,22 +178,86 @@ public final class LinkService extends Service {
   else if(type.equals("closed")){if(lastFrame!=null&&lastFrame.optString("id").equals(j.optString("id")))lastFrame=null;conversations.remove(j.optString("id"));watched.remove(j.optString("id"));clearRequest(j.optString("id"));save();}
   if(observer!=null)observer.json(j);
  }
+ private static final class HistoryRequest {
+  final String id,thread,revision,nonce=UUID.randomUUID().toString();
+  HistoryRequest(String id,JSONObject view){this.id=id;thread=view.optString("id");revision=view.optString("historyRevision");}
+  boolean matches(String nativeId,JSONObject view){return id.equals(nativeId)&&HistoryPages.sameRevision(view,thread,revision);}
+ }
+ private HistoryRequest pendingHistory;
+ private JSONObject historyBase;
+ private String historySession="";
+ final HistoryPages.Selection selection=new HistoryPages.Selection();
+ private void chooseView(String next,boolean tagged){
+  if(!selection.choose(next,tagged))return;
+  lastFrame=null;pendingHistory=null;historyBase=null;historySession="";
+ }
+ long firstUnreadInWindow(String session,String thread,JSONArray rows){
+  if(rows==null||!UnreadAnswers.has(this,pin,session))return 0;
+  for(int i=0;i<rows.length();i++){
+   JSONObject row=rows.optJSONObject(i);
+   if(!AnswerReadSync.finalAnswer(row))continue;
+   long sequence=row.optLong("sequence");String digest=AnswerReadSync.messageDigest(row,null,true);
+   if(!digest.isEmpty()&&!AnswerReceipts.contains(this,pin,thread,sequence,digest))return sequence;
+  }
+  return 0;
+ }
+ boolean requestHistory(String id){
+  JSONObject current=lastFrame==null?null:lastFrame.optJSONObject("conversation");
+  if(!canSend()||!id.equals(selectedId)||!ConversationStatus.available(current)||current.optString("historyRevision").isEmpty())return false;
+  int before=current.optInt("historyStart");
+  if(before<=0)return false;
+  if(pendingHistory!=null&&pendingHistory.matches(id,current))return true;
+  HistoryRequest request=new HistoryRequest(id,current);pendingHistory=request;
+  send(MainActivity.obj("op","historyBefore","id",id,"thread",request.thread,"historyRevision",request.revision,"before",before,"request",request.nonce));
+  ui.postDelayed(()->{if(pendingHistory==request){pendingHistory=null;historyUnavailable(request);}},12000);
+  return true;
+ }
+ private void historyUnavailable(HistoryRequest request){
+  if(observer!=null&&lastFrame!=null&&request.matches(selectedId,lastFrame.optJSONObject("conversation")))
+   observer.json(MainActivity.obj("type","historyUnavailable","id",request.id));
+ }
+ private void receiveHistoryPage(JSONObject page){
+  HistoryRequest request=pendingHistory;
+  if(request==null||!request.nonce.equals(page.optString("request")))return;
+  pendingHistory=null;
+  JSONObject current=lastFrame==null?null:lastFrame.optJSONObject("conversation");
+  if(!request.matches(selectedId,current)||!request.id.equals(page.optString("id")))return;
+  if(!page.optBoolean("retry"))try{
+   JSONObject expanded=HistoryPages.prepend(current,page);
+   if(expanded!=null){
+    historyBase=expanded;historySession=request.id;
+    lastFrame=HistoryPages.copy(lastFrame).put("conversation",expanded);
+    if(observer!=null)observer.json(HistoryPages.copy(lastFrame).put("historyPrepended",page.getJSONArray("messages").length()));
+    return;
+   }
+  }catch(JSONException ignored){}
+  historyUnavailable(request);
+ }
  void requestResult(JSONObject j){
   if(messageSend.result(j))return;
-  RequestCompletions.Target done=requestCompletions.result(j);
-  if(done!=null)completeRequest(done.session,done.thread,done.item);
-  replies.result(j);if(observer!=null)observer.json(j);
+  RequestCompletions.Target done=requestCompletions.result(j,conversations);
+  if(done!=null)refreshRequestState(done.session,done.thread);
+   replies.result(j);refreshTabBadges();if(observer!=null)observer.json(j);
  }
+  void refreshTabBadges(){if(viewer!=null&&viewer.resumed)viewer.unreadTabs.schedule();}
  void watch(String id){
   if(id.isEmpty()||watched.contains(id))return;
   if(watched.size()>=32){String old=watched.iterator().next();watched.remove(old);if(supportsWatch)send(MainActivity.obj("op","unwatchReplies","id",old));}
   watched.add(id);save();if(supportsWatch)send(MainActivity.obj("op","watchReplies","id",id));
  }
  void observe(String id,String title,JSONObject conversation){
+  observe(id,title,conversation,null,true);
+ }
+ void observe(String id,String title,JSONObject conversation,JSONObject digests,boolean full){
   conversation=requestCompletions.filter(id,conversation);
-  if(!ConversationStatus.available(conversation)){conversations.remove(id);clearRequest(id);return;}
+  if(!ConversationStatus.available(conversation)){
+   conversations.remove(id);
+   if(!eventMode)clearRequest(id);
+   return;
+  }
+  if(full)answerReads.observed(id,conversation);
   AnswerReceipts.observe(this,pin,conversation);
-  UnreadAnswers.observe(this,pin,id,conversation);
+  UnreadAnswers.observe(this,pin,id,conversation,digests,full);
   // Background notifications need request routing, never a second copy of every tab's transcript.
   if(conversation!=null){
    conversations.remove(id);
@@ -162,16 +267,16 @@ public final class LinkService extends Service {
    while(conversations.size()>64)conversations.remove(conversations.keySet().iterator().next());
   }
   java.util.List<JSONObject> answers=cursor.read(conversation);
-  for(JSONObject answer:answers)postAnswer(id,title,conversation.optString("id"),answer);
+  for(JSONObject answer:answers)postAnswer(id,title,conversation.optString("id"),answer,AnswerReadSync.messageDigest(answer,digests,full));
   save();
  }
- void postAnswer(String id,String title,String thread,JSONObject answer){
+ void postAnswer(String id,String title,String thread,JSONObject answer,String digest){
   synchronized(AnswerReceipts.class){
   if(viewer!=null&&viewer.viewingSession(id))return;
   if(!prefs.getBoolean("answer-notifications",true)||!getSystemService(NotificationManager.class).areNotificationsEnabled())return;
   String text=answer.optString("text");if(text.length()>4000)text=text.substring(0,4000)+"…";
-  String key;try{key=SecureClient.hex(java.security.MessageDigest.getInstance("SHA-256").digest((thread+":"+answer.optLong("sequence")).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}catch(Exception e){return;}
-  if(AnswerReceipts.contains(this,pin,thread,answer.optLong("sequence")))return;
+  long sequence=answer.optLong("sequence");String key=AnswerReceipts.tag(thread,sequence);
+  if(AnswerReceipts.contains(this,pin,thread,sequence,digest))return;
   Notification publicNotice=new Notification.Builder(this,ANSWER_CHANNEL).setSmallIcon(icon()).setContentTitle("Codex 답변 도착").setContentText("TerminalLink에서 답변을 확인하세요.").build();
   Notification.Builder b=new Notification.Builder(this,ANSWER_CHANNEL).setSmallIcon(icon()).setContentTitle(NotificationTitles.answer(title)).setContentText(text)
    .setGroup("codex_replies").setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN).setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(open(id,key)).setAutoCancel(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_MESSAGE)
@@ -179,8 +284,13 @@ public final class LinkService extends Service {
   JSONObject route=MainActivity.obj("kind","answer","id",id,"thread",thread,"sequence",answer.optLong("sequence"));
   if(NotificationReplyAccess.allowed(conversations.get(id),readyMessage))replies.decorate(b,route);
   else NotificationReplies.decorate(this,pin,false,b,route);
-  Notification posted=b.build();getSystemService(NotificationManager.class).notify(key,ANSWER_ID,posted);updateSummaryFor(ANSWER_ID,key,posted);
+  Notification posted=b.build();AnswerReceipts.identify(posted,pin,thread,sequence,digest);getSystemService(NotificationManager.class).notify(key,ANSWER_ID,posted);updateSummaryFor(ANSWER_ID,key,posted);
   }
+ }
+ void readVisibleAnswers(String id,String thread,Map<Long,String> answers){
+  if(!answerReads.enabled()){readAnswers(id,thread,answers.keySet());return;}
+  AnswerReceipts.visible(this,pin,thread,answers);
+  answerReads.viewed(id,thread,answers);
  }
  void readAnswers(String id,String thread,Set<Long> sequences){
   if(sequences.isEmpty()||thread.isEmpty())return;
@@ -212,7 +322,9 @@ public final class LinkService extends Service {
  void observeRequest(String id,String title,String text){
   if(id.isEmpty())return;RequestPrompt prompt=RequestPrompt.parse(text);
   JSONObject known=conversations.get(id);JSONArray original=known==null?null:known.optJSONArray("requests");
-  if(ConversationStatus.available(known)&&original!=null&&original.length()==0&&(prompt==null||prompt.followup)){clearRequest(id);return;}
+  // conversations contains validated routing metadata with no messages array.
+  // A stale Action Required title must not revive a retired follow-up.
+  if(original!=null&&original.length()==0&&"ready".equals(known.optString("readState","ready"))&&(prompt==null||prompt.followup)){clearRequest(id);return;}
   if(prompt!=null&&prompt.followup&&original!=null&&original.length()>0){
    boolean found=false;for(int i=0;i<original.length();i++){JSONObject q=original.optJSONObject(i);if(q!=null&&q.optString("title").replaceAll("\\s+","").equals(prompt.question.replaceAll("\\s+","")))found=true;}
    if(!found){RecordRequest first=RecordRequest.first(known);if(first!=null)prompt=first.prompt(0);}
@@ -249,11 +361,20 @@ public final class LinkService extends Service {
  void acknowledgeRequest(String id){String tag=RequestTracker.digest(id);getSystemService(NotificationManager.class).cancel(tag,REQUEST_ID);updateSummary(REQUEST_ID,REQUEST_SUMMARY_ID,REQUEST_CHANNEL,"codex_requests","Codex \uc751\ub2f5 \uc694\uccad",null,tag,null);}
  void completeRequest(String id,String thread,String item){
   requestCompletions.complete(id,thread,item);
+  refreshRequestState(id,thread);
+ }
+ void retireRequest(String id,String thread,String item){
+  if(requestCompletions.retired(id,thread,item))return;
+  requestCompletions.retire(id,thread,item);
+  refreshRequestState(id,thread);
+ }
+ void refreshRequestState(String id,String thread){
   state.edit().putString("completed-requests",requestCompletions.save()).apply();
   JSONObject cached=conversations.get(id);if(cached!=null){cached=requestCompletions.filter(id,cached);conversations.put(id,cached);}
   if(lastFrame!=null&&id.equals(lastFrame.optString("id")))try{JSONObject c=lastFrame.optJSONObject("conversation");if(c!=null)lastFrame.put("conversation",requestCompletions.filter(id,c));}catch(JSONException ignored){}
   JSONArray left=cached==null?null:cached.optJSONArray("requests");
-  if(left==null||left.length()==0)clearRequest(id);
+  if(cached==null||thread.equals(cached.optString("id"))&&(left==null||left.length()==0))clearRequest(id);
+  refreshTabBadges();
  }
  void postRequest(String id,RequestPrompt prompt,boolean quiet){
   if(viewer!=null&&viewer.viewingSession(id))return;
@@ -275,7 +396,9 @@ public final class LinkService extends Service {
  void save(){state.edit().putString("completed-requests",requestCompletions.save()).putString("requests",requests.save()).putString("cursors",cursor.save()).putString("watched",new JSONArray(watched).toString()).putString("selected",selectedId).apply();}
  void parkLocally(){
   if(retry!=null){ui.removeCallbacks(retry);retry=null;}if(parkTask!=null){ui.removeCallbacks(parkTask);parkTask=null;}
-  parked=true;parking=false;ready=false;SecureClient closing=client;client=null;if(closing!=null)closing.close();lastFrame=null;conversations.clear();
+  cancelParkTimeout();
+  parked=true;parking=false;ready=false;SecureClient closing=client;client=null;if(closing!=null)closing.close();lastFrame=null;conversations.clear();selection.reset();
+  messageSend.fail("연결 상태가 바뀌었습니다. 전송 여부를 확인하세요.");
   state.edit().putBoolean("parked",true).apply();stopForeground(STOP_FOREGROUND_REMOVE);ConnectionTile.refresh();stopSelf();
  }
  void wake(){
@@ -283,32 +406,62 @@ public final class LinkService extends Service {
   enabled=true;host=state.getString("host","");port=state.getInt("port",49443);pin=state.getString("pin","");token="";
   startForeground(CONNECTION_ID,connectionNotification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);connect();
  }
- boolean transferring(){return messageSend.busy||updates!=null&&updates.busy()||pendingReply!=null||!replies.deadlines.isEmpty()||!replies.dismissals.isEmpty()||viewer!=null&&(viewer.attachments!=null&&viewer.attachments.busy||viewer.actions!=null&&viewer.actions.submitting||viewer.remoteFiles!=null&&viewer.remoteFiles.busy());}
+ boolean transferring(){return !pendingCreate.isEmpty()||!pendingClose.isEmpty()||messageSend.busy||updates!=null&&updates.busy()||pendingReply!=null||!replies.deadlines.isEmpty()||!replies.dismissals.isEmpty()||viewer!=null&&(viewer.attachments!=null&&viewer.attachments.busy||viewer.actions!=null&&viewer.actions.submitting||viewer.codex!=null&&!viewer.codex.panel.command.isEmpty()||viewer.remoteFiles!=null&&viewer.remoteFiles.busy());}
  void schedulePark(){
   if(parkTask!=null){ui.removeCallbacks(parkTask);parkTask=null;}
   if(!enabled||!ready||!pushReady||parking||viewer!=null&&viewer.resumed)return;
-  parkTask=()->{parkTask=null;if(!enabled||!ready||!pushReady||viewer!=null&&viewer.resumed)return;if(transferring()){schedulePark();return;}parking=true;send(MainActivity.obj("op","park","epoch",events.epoch,"after",events.sequence));};ui.postDelayed(parkTask,1500);
+  parkTask=()->{
+   parkTask=null;if(!enabled||!canSend()||!pushReady||viewer!=null&&viewer.resumed)return;
+   if(transferring()||updates.installing){schedulePark();return;}
+   SecureClient retiring=client;parking=true;
+   retiring.send(MainActivity.obj("op","park","epoch",events.epoch,"after",events.sequence));
+   parkTimeout=()->{parkTimeout=null;if(parking&&client==retiring)connect();};ui.postDelayed(parkTimeout,10000);
+  };ui.postDelayed(parkTask,1500);
  }
- void viewState(){if(viewer!=null&&viewer.resumed)wake();if(eventMode&&ready)send(MainActivity.obj("op","viewState","visible",viewer!=null&&viewer.resumed));if(updates!=null)updates.tick();schedulePark();}
- void attach(SecureClient.Listener listener,MainActivity activity){observer=listener;viewer=activity;viewState();if(readyMessage!=null)listener.json(readyMessage);if(windowsMessage!=null)listener.json(windowsMessage);if(lastFrame!=null)listener.json(lastFrame);activity.updates.render();}
+ void cancelParkTimeout(){if(parkTimeout!=null){ui.removeCallbacks(parkTimeout);parkTimeout=null;}}
+ boolean captureNegotiated(){return readyMessage!=null&&readyMessage.optInt("terminalCaptureMode")==1;}
+ void captureMode(boolean terminal){
+  if(terminalCapture==terminal)return;
+  terminalCapture=terminal;
+  if(viewer!=null&&viewer.resumed&&eventMode&&canSend()&&captureNegotiated())sendViewport(true);
+ }
+ void sendViewport(boolean visible){
+  send(captureNegotiated()?MainActivity.obj("op","viewState","visible",visible,"terminal",terminalCapture):MainActivity.obj("op","viewState","visible",visible));
+ }
+ void viewState(){if(viewer!=null&&viewer.resumed)wake();if(eventMode&&canSend())sendViewport(viewer!=null&&viewer.resumed);if(updates!=null)updates.tick();schedulePark();}
+ void attach(SecureClient.Listener listener,MainActivity activity){observer=listener;viewer=activity;terminalCapture=activity.terminal==null||!activity.terminal.conversationMode;viewState();if(canSend()&&readyMessage!=null)listener.json(readyMessage);if(windowsMessage!=null)listener.json(windowsMessage);if(lastFrame!=null)listener.json(lastFrame);activity.updates.render();}
  void detach(SecureClient.Listener listener){if(observer==listener){observer=null;viewer=null;viewState();}}
+ boolean canSend(){return ready&&client!=null&&!parking;}
+ void resumePendingReply(){
+  if(pendingReply==null)return;
+  Intent queued=pendingReply;pendingReply=null;
+  if(replyConnectTimeout!=null)ui.removeCallbacks(replyConnectTimeout);
+  replyConnectTimeout=null;replies.handle(queued);
+ }
  void send(JSONObject j){
-  if(!ready||client==null)return;
+  if(!canSend())return;
+  if(j.optString("op").equals("createTerminal"))pendingCreate=j.optString("request");
+  if(j.optString("op").equals("closeTerminal"))pendingClose=j.optString("request");
   if(j.optString("op").equals("select")){
-   String id=j.optString("id");if(!id.equals(selectedId)){selectedId=id;lastFrame=null;try{if(windowsMessage!=null)windowsMessage.put("selectId",id);}catch(Exception ignored){}save();}
+   String id=j.optString("id");chooseView(id,windowsMessage!=null&&windowsMessage.optBoolean("selectionTokens"));
+   if(!selection.token.isEmpty())try{j.put("selectionToken",selection.token);}catch(JSONException invalid){return;}
+   if(!id.equals(selectedId)){selectedId=id;try{if(windowsMessage!=null)windowsMessage.put("selectId",id).put("chooseTab",false);}catch(Exception ignored){}save();}
   }
   requestCompletions.track(j);client.send(j);
  }
  void disconnect(){
+  boolean disablePush=(enabled||state.getBoolean("enabled",false))&&(eventMode||state.getBoolean("push-confirmed",false));
   messageSend.fail("연결이 종료되었습니다. 전송 여부를 확인한 뒤 다시 시도하세요.");sentMessages.clear();
   updates.disconnected();
-  if(parkTask!=null){ui.removeCallbacks(parkTask);parkTask=null;}if(replyConnectTimeout!=null){ui.removeCallbacks(replyConnectTimeout);replyConnectTimeout=null;}pendingReply=null;
+  if(parkTask!=null){ui.removeCallbacks(parkTask);parkTask=null;}cancelParkTimeout();if(replyConnectTimeout!=null){ui.removeCallbacks(replyConnectTimeout);replyConnectTimeout=null;}pendingReply=null;
   parked=false;parking=false;pushReady=false;state.edit().putBoolean("parked",false).apply();
-  getSystemService(android.app.job.JobScheduler.class).cancel(PushRegistrationJob.ID);
-  if(client!=null&&ready&&eventMode){SecureClient closing=client;client=null;closing.sendAndClose(MainActivity.obj("op","pushDisable"));}
-  cancelRequestTimers();boolean wasConnected=enabled||client!=null;enabled=false;ready=false;state.edit().putBoolean("enabled",false).putBoolean("push-confirmed",false).apply();if(eventMode){getSharedPreferences("push-state",MODE_PRIVATE).edit().putBoolean("disablePending",true).apply();PushRegistrationJob.schedule(this);}if(retry!=null){ui.removeCallbacks(retry);retry=null;}
-  if(client!=null){client.close();client=null;}readyMessage=null;windowsMessage=null;lastFrame=null;conversations.clear();watched.clear();save();
+  cancelRequestTimers();boolean wasConnected=enabled||client!=null;enabled=false;ready=false;
+  if(disablePush)PushRevocations.enqueue(this,state);
+  state.edit().putBoolean("enabled",false).putBoolean("push-confirmed",false).apply();
+  PushRegistrationJob.schedule(this);
+  if(retry!=null){ui.removeCallbacks(retry);retry=null;}
+  if(client!=null){client.close();client=null;}readyMessage=null;windowsMessage=null;lastFrame=null;conversations.clear();selection.reset();watched.clear();save();
   stopForeground(STOP_FOREGROUND_REMOVE);ConnectionTile.refresh();if(wasConnected&&observer!=null)observer.ended("연결을 끊었습니다.");stopSelf();
  }
- @Override public void onDestroy(){if(updates!=null)updates.close();messageSend.fail("연결이 종료되었습니다. 전송 여부를 확인하세요.");if(parkTask!=null)ui.removeCallbacks(parkTask);if(replyConnectTimeout!=null)ui.removeCallbacks(replyConnectTimeout);replies.close();cancelRequestTimers();if(retry!=null)ui.removeCallbacks(retry);SecureClient closing=client;client=null;if(closing!=null)closing.close();enabled=false;ready=false;if(current==this)current=null;ConnectionTile.refresh();observer=null;viewer=null;readyMessage=null;windowsMessage=null;lastFrame=null;conversations.clear();requestDetails.clear();ui.removeCallbacksAndMessages(null);super.onDestroy();}
+ @Override public void onDestroy(){if(updates!=null)updates.close();messageSend.fail("연결이 종료되었습니다. 전송 여부를 확인하세요.");if(parkTask!=null)ui.removeCallbacks(parkTask);if(replyConnectTimeout!=null)ui.removeCallbacks(replyConnectTimeout);replies.close();cancelRequestTimers();if(retry!=null)ui.removeCallbacks(retry);SecureClient closing=client;client=null;if(closing!=null)closing.close();enabled=false;ready=false;if(current==this)current=null;ConnectionTile.refresh();observer=null;viewer=null;readyMessage=null;windowsMessage=null;lastFrame=null;conversations.clear();selection.reset();requestDetails.clear();ui.removeCallbacksAndMessages(null);super.onDestroy();}
 }

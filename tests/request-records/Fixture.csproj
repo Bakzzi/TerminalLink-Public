@@ -4,5 +4,5 @@
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../../host/CodexFeed.cs"/><Compile Include="Program.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="../../host/CodexFeed.cs;../../host/VerifiedRecordReader.cs;../../host/CodexPathIndex.cs;../../host/NativeRequestReceipt.cs"/><Compile Include="Program.cs"/></ItemGroup>
 </Project>

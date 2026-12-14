@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'host/RemoteCodexFeed.cs'
 SCRIPT = SOURCE.read_text(encoding='utf-8-sig').split('internal const string Script="""', 1)[1].split('\n""";', 1)[0]
-REAL_PATH = Path
+REAL_PATH = type(Path())
 CONNECTION = '192.0.2.10 12345 192.0.2.20 22'
 QUESTION = 'An explicit synthetic question for the first remote session.'
 PARTS = [
@@ -83,6 +83,16 @@ with tempfile.TemporaryDirectory(prefix='terminallink-remote-fixture-') as temp:
     record = f.record('main-fixture', [message('user', QUESTION), message('assistant', ANSWER)])
     result = f.run()
     check(result['available'] and len(result['records']) == 3, 'Answer-only viewport binds a unique owned original and returns original messages')
+    # A linked SSH tab may expose its selectable options, never unrelated cache data.
+    cache=record.parent.parent / 'models_cache.json'
+    cache.write_text(json.dumps({'identity':'synthetic-secret','models':[
+        {'slug':'gpt-fixture','visibility':'list','description':'synthetic-secret','supported_reasoning_levels':[{'effort':'high'}]},
+        {'slug':'gpt-hidden','visibility':'hide'}]}),encoding='utf-8')
+    catalog=f.run()
+    check(catalog['catalog']['models']==[{'slug':'gpt-fixture','efforts':['high']}] and 'synthetic-secret' not in json.dumps(catalog),'SSH exposes only allowed model options and anonymous grouping data')
+    check('catalog' not in f.run(catalogStamp=catalog['catalogStamp']),'unchanged SSH catalog is not retransmitted')
+    cache.write_text('invalid',encoding='utf-8')
+    check(f.run(catalogStamp=catalog['catalogStamp'])['catalog']=={},'invalid remote model metadata does not break chat or retain stale options')
     saved = {key: result[key] for key in ('path', 'tui', 'stamp')}
     check(f.run(answers=[], **saved)['available'], 'Same verified TUI and sole open original survive a viewport containing no identity text')
     check(f.run(answers=[], validateOnly=True, **saved)['available'], 'Cold-process binding validation keeps the exact record identity')
@@ -93,6 +103,66 @@ with tempfile.TemporaryDirectory(prefix='terminallink-remote-fixture-') as temp:
     record.write_text(record.read_text()+json.dumps(usage)+'\n',encoding='utf-8')
     weekly=f.run(offset=delta['offset'], **saved)['records'][0]
     check(weekly['timestamp']==usage['timestamp'] and weekly['payload']['rate_limits']['primary']['used_percent']==42 and 'credits' not in weekly['payload']['rate_limits'], 'Remote weekly usage retains timestamp and percentage without forwarding credit details')
+    previous=f.run(**saved)
+    model={'type':'turn_context','payload':{'model':'gpt-remote-fixture','effort':'xhigh','cwd':'fixture-only','other':'unrelated context'}}
+    record.write_text(record.read_text()+json.dumps(model)+'\n',encoding='utf-8')
+    model_delta=f.run(offset=previous['offset'], **saved)
+    slim_model={'type':'turn_context','payload':{'model':'gpt-remote-fixture','effort':'xhigh'}}
+    check(model_delta['records']==[slim_model] and slim_model in f.run(**saved)['records'],
+          'SSH forwards only the verified model and reasoning effort on initial load and changes')
+    for level in ('ultra', 'low', None, 'high\nunrelated', {'private':'value'}):
+        model['payload']['effort']=level
+        record.write_text(record.read_text()+json.dumps(model)+'\n',encoding='utf-8')
+        model_delta=f.run(offset=model_delta['offset'], **saved)
+        expected={'model':'gpt-remote-fixture'}
+        if level in ('ultra','low'):expected['effort']=level
+        check(model_delta['records']==[{'type':'turn_context','payload':expected}],
+              'SSH keeps valid level changes and drops missing or malformed effort')
+    record.write_text(record.read_text()+json.dumps({'type':'turn_context','payload':{'model':'\nnot a model','effort':'high'}})+'\n',encoding='utf-8')
+    check(f.run(offset=model_delta['offset'], **saved)['records']==[{'type':'turn_context','payload':{'model':''}}],
+          'Invalid SSH model metadata clears the old label without forwarding context')
+    # Cold request writer receives only the verified question position. It must
+    # replay the original event and subsequent cancellations, never the whole log.
+    queue = Fixture(base / 'queue')
+    prompt={'type':'event_msg','payload':{'type':'item_completed','turn_id':'turn','item':{'id':'call','delivery':'async','questions':[{'title':'한글 원문','options':['One','Two']}]}}}
+    path=queue.record('q1',[message('user',QUESTION),message('assistant',ANSWER),prompt])
+    snapshot=queue.run()
+    source={k:snapshot[k] for k in ('path','tui','stamp')}
+    pos=snapshot['records'][-1]['remoteStart']
+    check(pos>0 and json.loads(path.read_bytes()[pos:])==prompt, 'Question cursor is an original byte boundary')
+    tail=queue.run(**source,requestStart=True,offset=pos,answers=[])
+    check([r['type'] for r in tail['records']]==['session_meta','event_msg'] and tail['records'][1]['payload']==prompt['payload'], 'Worker reopens exact original question with identity but without old transcript')
+    for changed in ({'stamp':'changed'},{'path':'changed'},{'tui':'changed'},{'offset':pos+2},{'offset':pos+999999}):
+        check(not queue.run(**{**source,'requestStart':True,'offset':pos,**changed})['available'], 'Wrong binding, truncated record or offset inside a line cannot authorize submission')
+    with path.open('ab') as out:
+        out.write((json.dumps(message('user','Ordinary replacement'))+'\n').encode())
+    tail=queue.run(**source,requestStart=True,offset=pos,answers=[])
+    check(tail['records'][-1]['payload']['role']=='user','Ordinary input following a remote request remains visible to the writer')
+    queue.record('q2',[message('user','another conversation')])
+    check(not queue.run(**source,requestStart=True,offset=pos,answers=[])['available'],'Ambiguous sibling without matching evidence is refused')
+    check(queue.run(**source,requestStart=True,offset=pos,anchors=[QUESTION],answers=[])['available'],'Repeated ownership check retains unique terminal evidence across sibling sessions')
+    large = Fixture(base / 'large-tool-record')
+    tool_row = {'timestamp':'2026-12-13T00:00:00Z','type':'response_item',
+                'payload':{'type':'function_call_output','output':'#' * (3 * 65536)}}
+    log = large.record('large-tool-record', [tool_row,{'timestamp':tool_row['timestamp'],'ordinal':123,**tool_row},message('user',QUESTION),message('assistant',ANSWER)])
+    original_loads = json.loads
+    def guard_tool_decode(value, *args, **kwargs):
+        if isinstance(value, bytes) and b'"function_call_output"' in value:
+            raise AssertionError('Unrelated tool output was decoded')
+        return original_loads(value, *args, **kwargs)
+    with patch('json.loads', side_effect=guard_tool_decode):
+        verified = large.run(anchors=[QUESTION],answers=[])
+        check(verified['available'] and len(verified['records'])==3, 'Remote matching and full rendering advance across a large tool row without decoding it')
+        saved_large = {key:verified[key] for key in ('path','tui','stamp')}
+        tail = json.dumps(tool_row).encode('utf-8')
+        with log.open('ab') as output:
+            output.write(tail)
+        unfinished = large.run(offset=verified['offset'],answers=[],**saved_large)
+        check(unfinished['offset']==verified['offset'] and not unfinished['records'], 'A partial large tool row does not advance the remote offset')
+        with log.open('ab') as output:
+            output.write(b'\n'+json.dumps(message('user','Next retained message')).encode('utf-8')+b'\n')
+        appended = large.run(offset=unfinished['offset'],answers=[],**saved_large)
+        check(len(appended['records'])==1 and appended['offset']==log.stat().st_size, 'Finishing the tool row preserves the next complete remote message')
     check(not f.run(answers=[['Generic answer']])['available'], 'Short generic answer cannot identify a conversation')
     check(not f.run(answers=[['x' * 200]])['available'], 'Long unrelated output cannot identify a conversation')
     check(not f.run(anchors=['A different complete question'])['available'], 'Answer evidence cannot override a conflicting visible question')

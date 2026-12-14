@@ -27,6 +27,10 @@ Android 첫 빌드는 `signing/`에 **자기 배포용 서명 키**를 생성합
 
 Firebase는 기본적으로 꺼져 있습니다. [설정 안내](FIREBASE.md)를 완료한 뒤 `-Firebase`로 빌드합니다.
 
+## Windows 로그인 시 휴대폰 연결 대기
+
+PC 연결 프로그램 0.9.62 이상을 설치하고 휴대폰을 등록한 뒤 `powershell -NoProfile -File tools/enable-pc-logon.ps1`을 실행합니다. 현재 Windows 계정의 시작프로그램에 등록되며, 로그인하면 연결 프로그램이 최소화 상태로 시작합니다. 등록된 휴대폰과 기존 포트 및 터미널 공유 설정을 사용합니다.
+
 ## 검사
 
 ```powershell

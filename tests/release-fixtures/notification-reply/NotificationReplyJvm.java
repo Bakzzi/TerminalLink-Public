@@ -32,9 +32,28 @@ public class NotificationReplyJvm {
   replyClearsTab();
   requestRecovery();
   requestCompletion();
+  requestReadFailure();
   UnreadAnswersJvm.run();
+  AnswerReadSyncJvm.run();
+  RecordNotificationJvm.main(a);
   MessageSendJvm.run();
+  LinkLifecycleJvm.run();
   ScenarioJvm.main(a);
+ }
+ static void requestReadFailure()throws Exception{
+  LinkService s=new LinkService();s.eventMode=true;
+  EventStream events=new EventStream(s);String id="tab",tag=RequestTracker.digest(id);
+  JSONObject original=chat("thread",1,"record").put("requests",new JSONArray().put(MainActivity.obj("id","call:0","title","Question","options",new JSONArray().put("Yes"))));
+  JSONObject prompt=MainActivity.obj("question","Question","choices",new JSONArray().put("Yes"),"followup",true,"questionKind",true);
+  events.apply(MainActivity.obj("type","replyEvent","id",id,"title","Tab","conversation",original,"active",true,"prompt",prompt,"requestKey","call:0","stamp",1));
+  check(s.requests.contains(id)&&find(s,7004,tag)!=null,"Verified pending request has its tracker and notification");
+  JSONObject unverified=chat("thread",1,"terminal");
+  s.observe(id,"Tab",unverified);
+  check(!s.conversations.containsKey(id)&&s.requests.contains(id)&&find(s,7004,tag)!=null,"Unavailable selected frame revokes cached routing while preserving the pending request");
+  events.apply(MainActivity.obj("type","replyEvent","id",id,"title","Tab","conversation",unverified,"active",false,"stamp",2));
+  check(s.requests.contains(id)&&find(s,7004,tag)!=null,"Unverified request event cannot clear the pending request");
+  events.apply(MainActivity.obj("type","replyEvent","id",id,"title","Tab","conversation",original.put("requests",new JSONArray()),"active",false,"stamp",3));
+  check(!s.requests.contains(id)&&find(s,7004,tag)==null,"Verified clear retires both tracker and notification");
  }
  static void requestCompletion()throws Exception{
   LinkService s=new LinkService();s.observer=new LinkService.Observer();s.state.edit().putBoolean("enabled",true).putString("pin",s.pin).commit();
@@ -56,11 +75,21 @@ public class NotificationReplyJvm {
   check(!s.requests.contains("tab")&&find(s,7004,RequestTracker.digest("tab"))==null&&s.observer.received==3,"Correlated status receipt clears the last request and its notification before any assistant final");
   s.observe("tab","Tab",original);s.observeRequest("tab","Action Required",collapsed);
   check(!s.requests.contains("tab")&&find(s,7004,null)==null,"Delayed terminal queue and animated title do not recreate a completed request");
+  s.observeRequest("tab","Action Required","working");
+  check(!s.requests.contains("tab"),"An animated title without queue text cannot revive a closed question when service metadata omits messages");
   RequestCompletions restored=new RequestCompletions(s.state.getString("completed-requests","{}"));check(restored.filter("tab",original).getJSONArray("requests").length()==0,"Service persisted exact completion markers for reconnect/recreation");
   EventStream events=new EventStream(s);events.receive(MainActivity.obj("type","eventSnapshot","epoch","fixture","sequence",1,"states",new JSONArray().put(MainActivity.obj("type","replyEvent","id","tab","title","Action Required","conversation",original,"active",true,"requestKey","call:0","stamp",500))));
   check(!s.requests.contains("tab")&&find(s,7004,null)==null,"Delayed event snapshot cannot resurrect a completed request");
   LinkService.current=null;PushNotifications.show(s,MainActivity.obj("pc",s.pin,"kind","request","id","tab","thread","thread","requestKey","call:0","question","First question","stamp",501));
   check(find(s,7004,null)==null,"Delayed background push respects the persisted completion without a live service");
+  s.observer=null;
+  s.send(MainActivity.obj("op","notificationInput","kind","request","request","closed-1","id","tab","thread","thread","requestKey","later:1"));
+  s.requestResult(MainActivity.obj("request","closed-1","ok",false,"delivery","SentUnconfirmed","requestEnded",true));
+  restored=new RequestCompletions(s.state.getString("completed-requests","{}"));
+  check(restored.retired("tab","thread","later:1")&&!restored.contains("tab","thread","later:1")&&!s.requestCompletions.pending.containsKey("closed-1"),"Service stores end without forging acceptance when activity is detached");
+  events.receive(MainActivity.obj("type","eventSnapshot","epoch","fixture","sequence",2,"states",new JSONArray().put(MainActivity.obj("type","replyEvent","id","tab","title","Action Required","conversation",original,"active",true,"requestKey","later:1","stamp",502))));
+  PushNotifications.show(s,MainActivity.obj("pc",s.pin,"kind","request","id","tab","thread","thread","requestKey","later:1","question","Old question","stamp",503));
+  check(!s.requests.contains("tab")&&find(s,7004,null)==null,"Old events and background push cannot revive an externally ended question");
   JSONObject approval=chat("approval-thread",1,"record").put("requests",new JSONArray());s.observe("approval","Other tab",approval);
   s.observeRequest("approval","Action Required","Question 1/1\nContinue?\n› 1. Yes\n  2. No\nenter to submit answer");
   check(s.requests.contains("approval"),"An unrelated native approval remains actionable with an empty follow-up list");

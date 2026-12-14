@@ -65,12 +65,21 @@ p=subprocess.Popen([str(BIN),'app-server','--listen',f'ws://127.0.0.1:{port}','-
 class Client:
  def __init__(self,name):
   self.name=name;self.q=queue.Queue();self.responses={}; self.n=0
-  self.sock=socket.create_connection(('127.0.0.1',port),timeout=3);self.sock.settimeout(None)
+  self.sock=socket.create_connection(('127.0.0.1',port),timeout=3)
   self.f=self.sock.makefile('rb');key=base64.b64encode(os.urandom(16)).decode()
   self.sock.sendall(f'GET / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n'.encode())
-  headers=b''
-  while not headers.endswith(b'\r\n\r\n'):headers+=self.f.read(1)
-  assert headers.startswith(b'HTTP/1.1 101'), headers[:64]
+  try:
+   headers=bytearray()
+   while not headers.endswith(b'\r\n\r\n'):
+    if len(headers)>=8192:raise ValueError('WebSocket response headers exceed 8 KiB')
+    part=self.f.read(1)
+    if not part:raise EOFError('WebSocket upgrade ended before the response headers completed')
+    headers.extend(part)
+   if not headers.startswith(b'HTTP/1.1 101 '):raise ValueError('WebSocket upgrade rejected')
+  except Exception:
+   self.close()
+   raise
+  self.sock.settimeout(None)
   threading.Thread(target=self.read,daemon=True).start()
   self.call('initialize',{'clientInfo':{'name':name,'version':'0.0.0'},'capabilities':{'experimentalApi':True}})
   self.send({'method':'initialized'})

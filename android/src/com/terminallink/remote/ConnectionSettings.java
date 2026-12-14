@@ -48,7 +48,7 @@ final class ConnectionSettings {
    dialog.setOnDismissListener(d->{dialog=null;body=null;scroll=null;state=null;endpoint=null;alertSummary=null;});
   }
   render();
-  if(!dialog.isShowing())dialog.show();
+  if(!dialog.isShowing()){dialog.show();TransferViews.style(a,dialog,false);}
   dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setText(page.equals("home")?"닫기":"뒤로");
   dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{if(page.equals("home"))close();else showPage("home");});
   dialog.getWindow().setBackgroundDrawable(background(a.BG));
@@ -82,7 +82,7 @@ final class ConnectionSettings {
  }
  void primary(String title,String tag,Runnable action){
   Button button=a.button(title,v->action.run());button.setTag(tag);button.setTextSize(14);
-  button.setTextColor(a.BG);button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+  TransferViews.primary(button);
   LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,a.dp(50));p.topMargin=a.dp(12);body.addView(button,p);
  }
  String version(){try{return a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName;}catch(Exception e){return "";}}
@@ -137,7 +137,7 @@ final class ConnectionSettings {
    String host=a.ready&&a.link!=null?a.link.host:a.address.getText().toString().trim();endpoint.setText(registered?host:"처음 한 번 PC를 등록하세요.");
    a.deviceLabel.setVisibility(a.pairToken.isEmpty()?View.GONE:View.VISIBLE);
    a.connect.setText(!registered?"PC 등록":a.wantConnected?"연결 끊기":"연결");
-   a.connect.setTextSize(14);a.connect.setTextColor(a.wantConnected?a.FG:a.BG);a.connect.setBackgroundTintList(android.content.res.ColorStateList.valueOf(a.wantConnected?Color.rgb(44,59,78):ACCENT));
+   a.connect.setTextSize(14);a.connect.setTextColor(a.wantConnected?a.FG:a.BG);TransferViews.round(a.connect,a.wantConnected?Color.rgb(44,59,78):ACCENT,20);
   }
   if(alertSummary!=null){boolean answers=a.prefs.getBoolean("answer-notifications",true),requests=a.prefs.getBoolean("request-notifications",true);alertSummary.setText(answers&&requests?"답변·요청 알림 켜짐":answers?"답변 알림 켜짐":requests?"요청 알림 켜짐":"답변·요청 알림 꺼짐");}
  }

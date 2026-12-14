@@ -9,6 +9,8 @@ class Fixture {
   string root=AutomaticUpdates.Install;Directory.CreateDirectory(root);
   string version=FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).FileVersion!;
   File.AppendAllText(Path.Combine(root,"started.txt"),version+Environment.NewLine);
+  string? resume=AutomaticUpdates.Resume();
+  if(resume!=null)File.AppendAllText(Path.Combine(root,"resumed.txt"),version+" "+resume+Environment.NewLine);
   if(version.StartsWith("0.0.2")){
    if(File.Exists(Path.Combine(root,"fail-start")))return;
    AutomaticUpdates.Healthy();await Task.Delay(3000);return;
@@ -27,6 +29,8 @@ class Fixture {
   string zip=Path.Combine(root,"bad.zip");using(var z=ZipFile.Open(zip,ZipArchiveMode.Create)){using var w=new StreamWriter(z.CreateEntry("../escaped.txt").Open());w.Write("bad");}
   Reject(()=>AutomaticUpdates.Extract(zip,Path.Combine(root,"extracted"),"Fixture.exe"));Check(!File.Exists(Path.Combine(root,"escaped.txt")));
   Reject(()=>AutomaticUpdates.VerifyBundle(zip,release));
+  Reject(()=>AutomaticUpdates.CheckSpace(zip,1,0));
+  AutomaticUpdates.CheckSpace(zip,1,long.MaxValue);Check(true);
   File.WriteAllText(Path.Combine(root,"unit-result.txt"),"PASS "+count+" update policy checks");
  }
 }

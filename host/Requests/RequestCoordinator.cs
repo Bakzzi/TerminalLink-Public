@@ -36,17 +36,27 @@ internal sealed class RequestCoordinator {
     }
     internal static string NotificationText(RequestView request) => request.Definition.Questions.Any(q => q.Secret)
         ? "비공개 답변이 필요한 요청이 있습니다. 앱에서 확인하세요." : string.Join("\n", request.Definition.Questions.Select(q => q.Title));
+    internal bool Ended(RequestKey key) {
+        lock (gate) return state.Requests.Any(r=>r.Definition.Key==key && r.Life!=LifeState.Open && r.Connection==ConnectionState.Fresh);
+    }
     internal Submission? Status(string id) {
         lock (gate) return state.Submissions.SingleOrDefault(s => s.Id == id);
     }
+    internal bool HasOpenRequests(string instance) {
+        lock (gate) return state.Requests.Any(r => r.Definition.Key.Instance == instance && r.Life == LifeState.Open);
+    }
     internal Submission[] Pending(string instance) { lock (gate) return state.Submissions.Where(s => s.Key.Instance == instance && s.Delivery is DeliveryState.Dispatching or DeliveryState.SentUnconfirmed).ToArray(); }
+    internal string? QuestionTitle(RequestKey key) {
+        lock(gate) return state.Requests.FirstOrDefault(r=>r.Definition.Key==key)?.Definition.Questions.FirstOrDefault(q=>q.Id==key.Item)?.Title;
+    }
     internal void BeginSource(string instance, string epoch) {
         if (string.IsNullOrWhiteSpace(instance) || string.IsNullOrWhiteSpace(epoch)) throw new InvalidDataException("invalid-source");
         lock (gate) {
             var cursor = state.Cursors.SingleOrDefault(c => c.Instance == instance);
             if (cursor?.Epoch == epoch) return;
             Commit(state with { Cursors = state.Cursors.Where(c => c.Instance != instance).Append(new(instance, epoch, -1, false)).ToArray(),
-                Requests = state.Requests.Select(r => r.Definition.Key.Instance == instance ? r with { Connection = ConnectionState.Stale, Reason = "resync-required" } : r).ToArray() });
+                Requests = state.Requests.Select(r => r.Definition.Key.Instance == instance && r.Life == LifeState.Open
+                    ? r with { Connection = ConnectionState.Stale, Reason = "resync-required" } : r).ToArray() });
         }
     }
     static void Validate(RequestDefinition request) {
@@ -57,12 +67,21 @@ internal sealed class RequestCoordinator {
             || request.Questions.Select(q => q.Id).Distinct(StringComparer.Ordinal).Count() != request.Questions.Length)
             throw new InvalidDataException("invalid-request-definition");
     }
+    static bool SameDefinition(RequestDefinition left, RequestDefinition right) {
+        if (left.Key != right.Key || left.Kind != right.Kind || left.Questions.Length != right.Questions.Length) return false;
+        for (int i = 0; i < left.Questions.Length; i++) {
+            var a = left.Questions[i]; var b = right.Questions[i];
+            if (a.Id != b.Id || a.Title != b.Title || a.AllowText != b.AllowText || a.Secret != b.Secret ||
+                !a.Options.AsSpan().SequenceEqual(b.Options)) return false;
+        }
+        return true;
+    }
     // Returns false for duplicates, old events, gaps or an unsynchronized new epoch.
     // A complete provider snapshot is the only way to recover after an event gap.
     internal bool Observe(string instance, string epoch, long sequence, bool complete,
-        RequestDefinition[] pending, RequestKey[]? resolved = null, RequestKey[]? withdrawn = null) {
+        RequestDefinition[] pending, RequestKey[]? resolved = null, RequestKey[]? withdrawn = null,string? snapshotThread=null) {
         if (string.IsNullOrWhiteSpace(epoch) || sequence < 0) throw new InvalidDataException("invalid-source-cursor");
-        foreach (var request in pending) { Validate(request); if (request.Key.Instance != instance) throw new InvalidDataException("scope-mismatch"); }
+        foreach (var request in pending) { Validate(request); if (request.Key.Instance != instance || snapshotThread!=null&&request.Key.Thread!=snapshotThread) throw new InvalidDataException("scope-mismatch"); }
         resolved ??= []; withdrawn ??= [];
         if (resolved.Concat(withdrawn).Any(k => k.Instance != instance) || pending.Select(r => r.Key).Distinct().Count() != pending.Length)
             throw new InvalidDataException("scope-or-key-mismatch");
@@ -79,8 +98,9 @@ internal sealed class RequestCoordinator {
                 if (views.TryGetValue(request.Key, out var prior)) {
                     // Late/replayed opens cannot resurrect a completed logical request.
                     if (prior.Life != LifeState.Open) continue;
-                    bool unchanged = JsonSerializer.Serialize(prior.Definition) == JsonSerializer.Serialize(request);
-                    views[request.Key] = prior with { Definition = Copy(request), Revision = unchanged ? prior.Revision : revision + 1,
+                    bool unchanged = SameDefinition(prior.Definition, request);
+                    if (unchanged && prior.Connection == ConnectionState.Fresh && prior.Reason.Length == 0) continue;
+                    views[request.Key] = prior with { Definition = unchanged ? prior.Definition : Copy(request), Revision = unchanged ? prior.Revision : revision + 1,
                         Connection = ConnectionState.Fresh, Reason = "" };
                 } else views.Add(request.Key, new(Copy(request), revision + 1, LifeState.Open, ConnectionState.Fresh, ""));
             }
@@ -88,6 +108,10 @@ internal sealed class RequestCoordinator {
             foreach (var prior in views.Values.ToArray()) {
                 if (prior.Definition.Key.Instance != instance) continue;
                 var key = prior.Definition.Key;
+                if(snapshotThread!=null&&key.Thread!=snapshotThread){
+                    if(prior.Life==LifeState.Open)views[key]=prior with { Connection=ConnectionState.Stale,Reason="other-thread" };
+                    continue;
+                }
                 if (withdrawn.Contains(key)) views[key] = prior with { Life = LifeState.Withdrawn, Connection = ConnectionState.Fresh, Reason = "provider-withdrawn" };
                 else if (resolved.Contains(key)) views[key] = prior with { Life = LifeState.Resolved, Connection = ConnectionState.Fresh, Reason = "provider-resolved" };
                 else if (complete && prior.Life == LifeState.Open && !keys.Contains(key))
@@ -100,9 +124,9 @@ internal sealed class RequestCoordinator {
     }
     internal void MarkConnection(string instance, ConnectionState connection, string reason) {
         lock (gate) {
-            if (!state.Requests.Any(r => r.Definition.Key.Instance == instance && (r.Connection != connection || r.Reason != reason))
+            if (!state.Requests.Any(r => r.Definition.Key.Instance == instance && r.Life == LifeState.Open && (r.Connection != connection || r.Reason != reason))
                 && !state.Cursors.Any(c => c.Instance == instance && c.Synchronized)) return;
-            Commit(state with { Requests = state.Requests.Select(r => r.Definition.Key.Instance == instance
+            Commit(state with { Requests = state.Requests.Select(r => r.Definition.Key.Instance == instance && r.Life == LifeState.Open
                 ? r with { Connection = connection, Reason = reason } : r).ToArray(),
                 Cursors = state.Cursors.Select(c => c.Instance == instance ? c with { Synchronized = false } : c).ToArray() });
         }
@@ -111,7 +135,7 @@ internal sealed class RequestCoordinator {
         var canonical = command.Answers.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new { id = p.Key, answers = p.Value }).ToArray();
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { command.Key, canonical })));
     }
-    internal async Task<Submission> Submit(AnswerCommand incoming, IRequestAdapter adapter, CancellationToken cancellation) {
+    internal async Task<Submission> Submit(AnswerCommand incoming, IRequestAdapter adapter, CancellationToken cancellation, string? receiptOwner = null, long? originalAfter = null) {
         // Freeze caller-owned collections before awaiting or releasing the lock.
         var command = Copy(incoming);
         if (!Guid.TryParseExact(command.SubmissionId, "D", out _)) throw new InvalidDataException("invalid-submission-id");
@@ -132,7 +156,7 @@ internal sealed class RequestCoordinator {
                 if (!question.AllowText && !question.Options.Any(o => o.Label == answers[0])) throw new InvalidDataException("explicit-choice-required");
             }
             cancellation.ThrowIfCancellationRequested();
-            Commit(state with { Submissions = state.Submissions.Append(new(command.SubmissionId, command.Key, hash, DeliveryState.Dispatching, "")).ToArray() });
+            Commit(state with { Submissions = state.Submissions.Append(new(command.SubmissionId, command.Key, hash, DeliveryState.Dispatching, "", receiptOwner, originalAfter)).ToArray() });
         }
         DispatchOutcome outcome;
         try { outcome = await adapter.Dispatch(command, cancellation).ConfigureAwait(false); }
