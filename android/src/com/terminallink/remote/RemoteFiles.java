@@ -30,9 +30,13 @@ final class RemoteFiles {
  final FileBoxClear clear=new FileBoxClear();
  boolean supported,uploadSupported,closed,preserveListInfo,listed;Transfer transfer;Uri completed;String completedName="",completedMime="";
  long lastResponse;
+ final Map<String,Button> fileActions=new HashMap<>();
+ final Set<String> receivedIds=new HashSet<>(),checkedIds=new HashSet<>();
+ volatile int rowVersion;
+ boolean opening;
  final Runnable deadline=new Runnable(){public void run(){if(transfer==null)return;if(SystemClock.elapsedRealtime()-lastResponse>35000){cancel("다운로드가 중단됐습니다. 다시 받기를 눌러주세요.");return;}a.ui.postDelayed(this,1000);}};
  final Runnable clearDeadline=()->finishClear("파일함 비우기 응답을 확인하지 못했습니다. 남은 파일을 확인해 주세요.",true);
- RemoteFiles(MainActivity activity){a=activity;upload=new FileBoxUpload(this);disk.execute(()->PendingDownloads.clean(a));}
+ RemoteFiles(MainActivity activity){a=activity;upload=new FileBoxUpload(this);disk.execute(()->{PendingDownloads.clean(a);ReceivedFiles.prune(a);});}
  boolean busy(){return transfer!=null||upload.busy()||clear.active()||deleting!=null;}
  void connected(boolean value){supported=value;if(value)upload.recover();if(dialog!=null)refresh();}
  void show(){
@@ -50,7 +54,7 @@ final class RemoteFiles {
   rows=new LinearLayout(a);rows.setOrientation(LinearLayout.VERTICAL);body.addView(rows,new LinearLayout.LayoutParams(-1,-2));
   ScrollView scroll=new ScrollView(a);scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
   dialog=new AlertDialog.Builder(a).setTitle("임시 파일함").setView(scroll).setNegativeButton("닫기",null).setNeutralButton("받은 파일",null).create();
-  dialog.setOnDismissListener(d->{dialog=null;rows=null;status=null;uploadAction=null;cancelAction=null;});
+  dialog.setOnDismissListener(d->{rowVersion++;fileActions.clear();dialog=null;rows=null;status=null;uploadAction=null;cancelAction=null;});
   dialog.show();TransferViews.style(a,dialog,false);
   dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->showReceived());
   render();refresh();
@@ -101,9 +105,68 @@ final class RemoteFiles {
  boolean canSend(){return a.ready&&a.link!=null&&a.link.canSend();}
  void send(JSONObject j){if(canSend())a.link.send(j);}
  String bytes(long n){return android.text.format.Formatter.formatShortFileSize(a,n);}
+ // Only update an existing button. Rebuilding the list per chunk loses the scroll position.
+ static String progress(long received,long length){
+  return length==0||received>=length?"저장 중…":(received*100/length)+"%";
+ }
+ void actionLabel(Button button,JSONObject item,boolean local){
+  String id=item.optString("id");
+  boolean saving=transfer!=null&&id.equals(transfer.id);
+  String label=saving?progress(transfer.received,transfer.length):local?"열기":"다운로드";
+  button.setText(label);button.setContentDescription(item.optString("name")+" "+label);
+  button.setEnabled(!busy()&&(local||canSend()&&supported));
+ }
+ void refreshCopies(){
+  if(rows==null||closed)return;
+  final int version=++rowVersion;
+  ArrayList<JSONObject> snapshot=new ArrayList<>();
+  for(int i=0;i<items.length();i++){
+   JSONObject item=items.optJSONObject(i);
+   if(item!=null)snapshot.add(item);
+  }
+  disk.execute(()->{
+   Set<String> found=new HashSet<>();
+   for(JSONObject item:snapshot){
+    if(version!=rowVersion)return;
+    if(ReceivedFiles.find(a,item)!=null)found.add(item.optString("id"));
+   }
+   a.ui.post(()->{
+    if(closed||rows==null||version!=rowVersion)return;
+    receivedIds.clear();receivedIds.addAll(found);checkedIds.clear();
+    for(JSONObject item:snapshot){
+     String id=item.optString("id");checkedIds.add(id);Button button=fileActions.get(id);
+     if(button!=null)actionLabel(button,item,found.contains(id));
+    }
+   });
+  });
+ }
+ void fileAction(JSONObject item){
+  if(closed||busy()||opening||dialog==null)return;
+  String id=item.optString("id");
+  boolean expected=receivedIds.contains(id);
+  AlertDialog owner=dialog;
+  opening=true;
+  disk.execute(()->{
+   Uri local=ReceivedFiles.find(a,item);
+   a.ui.post(()->{
+    opening=false;
+    if(closed||dialog!=owner||busy())return;
+    Button button=fileActions.get(id);
+    if(button==null)return;
+    if(local!=null){
+     receivedIds.add(id);actionLabel(button,item,true);
+     open(local,Transfer.mimeFor(item.optString("name")),false);
+    }else{
+     receivedIds.remove(id);actionLabel(button,item,false);
+     if(expected)setInfo("저장된 파일을 찾을 수 없습니다. 다시 다운로드할 수 있습니다.");
+     else confirmDownload(item);
+    }
+   });
+  });
+ }
  void render(){
   setInfo(info);
-  if(rows==null)return;rows.removeAllViews();
+  if(rows==null)return;rowVersion++;fileActions.clear();rows.removeAllViews();
   if(items.length()==0){if(listed)rows.addView(a.label("올려둔 파일이 없습니다.",14,a.MUTED));return;}
   boolean available=canSend()&&supported&&!busy();
   for(int i=0;i<items.length();i++){
@@ -114,22 +177,29 @@ final class RemoteFiles {
    String until=new java.text.SimpleDateFormat("MM-dd HH:mm",Locale.getDefault()).format(new Date(item.optLong("expires")));
    card.addView(a.label(bytes(item.optLong("size"))+" · "+until+"까지",12,a.MUTED));
    LinearLayout actions=a.row();
-   Button get=a.button("받기",v->confirmDownload(item));TransferViews.primary(get);
-   get.setEnabled(available);get.setContentDescription(filename+" 받기");get.setTag("shared-get-"+item.optString("id"));
+   String id=item.optString("id");
+   Button get=a.button("다운로드",v->fileAction(item));TransferViews.primary(get);
+   get.setTag("shared-get-"+id);fileActions.put(id,get);
+   if(!checkedIds.contains(id)&&!receivedIds.contains(id)&&transfer==null){
+    get.setText("확인 중…");get.setEnabled(false);
+   }else actionLabel(get,item,receivedIds.contains(id));
    actions.addView(get,new LinearLayout.LayoutParams(0,-2,1));
    Button more=a.button("⋮",v->showFileOptions(v,item));more.setEnabled(available);TransferViews.describe(more,filename+" 옵션");addMenuButton(actions,more);
    card.addView(actions,new LinearLayout.LayoutParams(-1,-2));
    LinearLayout.LayoutParams itemSize=new LinearLayout.LayoutParams(-1,-2);itemSize.topMargin=a.dp(6);rows.addView(card,itemSize);
   }
+  refreshCopies();
  }
  void confirmDownload(JSONObject item){
   if(!canSend()||!supported||busy())return;
   TransferViews.show(a,new AlertDialog.Builder(a).setTitle("파일 받기")
    .setMessage(item.optString("name")+"\n"+bytes(item.optLong("size"))+"\n\n다운로드/TerminalLink에 저장합니다.")
-   .setNegativeButton("취소",null).setPositiveButton("받기",(d,w)->start(item)),false);
+   .setNegativeButton("취소",null).setPositiveButton("다운로드",(d,w)->start(item)),false);
  }
  void showFileOptions(View anchor,JSONObject item){
   PopupMenu menu=new PopupMenu(a,anchor,Gravity.END);
+  if(receivedIds.contains(item.optString("id")))menu.getMenu().add("다시 다운로드")
+   .setEnabled(canSend()&&supported&&!busy()).setOnMenuItemClickListener(action->{confirmDownload(item);return true;});
   menu.getMenu().add("파일함에서 삭제").setEnabled(canSend()&&supported&&!busy()).setOnMenuItemClickListener(action->{confirmDelete(item);return true;});
   menu.show();
  }
@@ -229,8 +299,10 @@ final class RemoteFiles {
     a.ui.post(()->{
      if(closed||transfer!=current)return;
      lastResponse=SystemClock.elapsedRealtime();
-     if(received==null){setInfo(current.name+" · "+bytes(current.received)+" / "+bytes(current.length));send(MainActivity.obj("op","sharedRead","request",current.request,"offset",current.received));}
-     else {transfer=null;a.ui.removeCallbacks(deadline);completed=received;completedName=current.name;completedMime=current.mime;setInfo(current.name+" · 저장 완료");render();if(a.link!=null)a.link.schedulePark();if(a.resumed)showCompleted();else toast(current.name+" 저장 완료");}
+     if(received==null){Button button=fileActions.get(current.id);
+      if(button!=null)actionLabel(button,current.item,false);
+      setInfo(current.name+" · "+bytes(current.received)+" / "+bytes(current.length));send(MainActivity.obj("op","sharedRead","request",current.request,"offset",current.received));}
+     else {transfer=null;receivedIds.add(current.id);a.ui.removeCallbacks(deadline);completed=received;completedName=current.name;completedMime=current.mime;setInfo(current.name+" · 저장 완료");render();if(a.link!=null)a.link.schedulePark();if(a.resumed)showCompleted();else toast(current.name+" 저장 완료");}
     });
    }catch(Exception e){current.abort();a.ui.post(()->{if(transfer==current)cancel(e.getMessage()==null?"파일 저장에 실패했습니다.":e.getMessage());});}
   });
@@ -243,6 +315,7 @@ final class RemoteFiles {
   Intent intent=share?new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,uri):new Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime);
   intent.setClipData(ClipData.newRawUri("파일",uri));intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
   try{a.startActivity(share?Intent.createChooser(intent,"파일 공유"):intent);}catch(ActivityNotFoundException e){toast("파일은 저장됐습니다. 이 형식을 열 수 있는 앱이 필요합니다.");}
+  catch(RuntimeException e){toast("파일을 열 수 없습니다. 받은 파일을 확인하세요.");refreshCopies();}
  }
  void cancel(String reason){
   Transfer current=transfer;transfer=null;a.ui.removeCallbacks(deadline);
@@ -257,18 +330,21 @@ final class RemoteFiles {
   if(transfer!=null)cancel("연결이 끊겨 다운로드를 취소했습니다. 다시 연결한 뒤 받아주세요.");
   if(dialog!=null){if(!interrupted)setInfo("PC에 연결한 뒤 파일함을 사용해 주세요.");render();}
  }
- void resume(){if(completed!=null)showCompleted();}
+ void resume(){refreshCopies();if(completed!=null)showCompleted();}
  void close(){if(closed)return;finishDelete("삭제 결과를 확인하지 못했습니다. 남은 파일을 확인해 주세요.",false);if(clear.active())finishClear("파일함 비우기가 중단됐습니다. 남은 파일을 확인해 주세요.",false);upload.close();cancel("");closed=true;if(dialog!=null)dialog.dismiss();disk.shutdown();}
  void toast(String text){Toast.makeText(a,text,Toast.LENGTH_LONG).show();}
 
  static final class Transfer {
-  final Context context;final String request,id,name,digest,mime;final long length;volatile boolean cancelled;
+  final Context context;final JSONObject item;final String request,id,name,digest,mime;final long length;volatile boolean cancelled;
   long received;Uri uri;OutputStream out;MessageDigest hash;boolean finished;
   Transfer(Context context,String request,JSONObject item)throws Exception{
-   this.context=context.getApplicationContext();this.request=request;id=item.getString("id");name=item.getString("name");length=item.getLong("size");digest=item.getString("sha256");
+   this.context=context.getApplicationContext();this.item=item;this.request=request;id=item.getString("id");name=item.getString("name");length=item.getLong("size");digest=item.getString("sha256");
    if(!id.matches("[a-f0-9]{32}")||name.isEmpty()||name.length()>200||name.equals(".")||name.equals("..")||name.matches(".*[\\\\/\\p{Cntrl}].*")||length<0||length>MAX||!digest.matches("[A-F0-9]{64}"))throw new IOException("잘못된 파일 정보입니다.");
    for(int i=0;i<name.length();i++)if(Character.isISOControl(name.charAt(i)))throw new IOException("잘못된 파일 이름입니다.");
-   int dot=name.lastIndexOf('.');String type=dot<0?null:MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot+1).toLowerCase(Locale.ROOT));mime=type==null?"application/octet-stream":type;
+   mime=mimeFor(name);
+  }
+  static String mimeFor(String name){
+   int dot=name.lastIndexOf('.');String type=dot<0?null:MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot+1).toLowerCase(Locale.ROOT));return type==null?"application/octet-stream":type;
   }
   void check()throws IOException{if(cancelled)throw new IOException("다운로드가 취소되었습니다.");}
   synchronized void begin(JSONObject incoming)throws Exception{
@@ -288,7 +364,7 @@ final class RemoteFiles {
    check();if(out==null||received!=length||!digest.equals(serverHash)||!digest.equals(SecureClient.hex(hash.digest())))throw new IOException("다운로드 파일 검증에 실패했습니다. 다시 받아주세요.");
    out.flush();out.close();out=null;ContentValues values=new ContentValues();values.put(MediaStore.Downloads.IS_PENDING,0);
    if(context.getContentResolver().update(uri,values,null,null)!=1)throw new IOException("파일 저장을 완료하지 못했습니다.");
-   finished=true;PendingDownloads.published(context,uri);return uri;
+   finished=true;PendingDownloads.published(context,uri);ReceivedFiles.remember(context,item,uri);return uri;
   }
   synchronized void abort(){try{if(out!=null)out.close();}catch(Exception ignored){}out=null;if(uri!=null&&!finished)PendingDownloads.discard(context,uri);}
  }

@@ -318,7 +318,14 @@ public partial class DesktopWindow : Window {
   var directory=Path.Combine(DesktopPaths.Existing,"shared-files");var store=new SharedFiles(directory);
   // Find is read-only; List also cleans old files, so do not call it from this client.
   var items=Directory.Exists(directory)?Directory.EnumerateDirectories(directory).Select(Path.GetFileName).Where(n=>Regex.IsMatch(n??"","^[a-f0-9]{32}$")).Select(n=>store.Find(n!)).OfType<SharedFile>().ToArray():Array.Empty<SharedFile>();
-  var win=new FileBoxWindow(items,async(owner,file)=>{try{var save=new Microsoft.Win32.SaveFileDialog{FileName=file.name};if(save.ShowDialog(owner)==true)await Task.Run(()=>FileBoxDownload.Save(store,file,save.FileName));}catch(Exception e){MessageDialog.Notify(owner,"파일 저장",e.Message);}},owner=>{
+  var received=new ReceivedFiles(DesktopPaths.Root);
+  var win=new FileBoxWindow(items,async(owner,file,progress)=>{
+   var save=new Microsoft.Win32.SaveFileDialog{FileName=file.name};
+   if(save.ShowDialog(owner)!=true)return null;
+   string path=save.FileName;
+   await Task.Run(()=>FileBoxDownload.Save(store,file,path,progress));
+   return path;
+  },owner=>{
    items=((FileBoxWindow)owner).Items;
    if(!MessageDialog.Confirm(owner,"파일함 비우기",$"현재 표시된 파일 {items.Length}개를 파일함에서 삭제합니다.\n\nPC 원본과 휴대폰에 받은 파일은 유지됩니다.","비우기",true))return;
    var result=FileBoxClear.Remove(store,items);string message=result.failed==0?$"파일 {result.removed}개를 파일함에서 삭제했습니다.":$"{result.removed}개를 삭제했습니다. {result.failed}개는 삭제하지 못했거나 변경됐습니다. 파일함을 다시 확인해 주세요.";
@@ -329,7 +336,7 @@ public partial class DesktopWindow : Window {
    string scratch=Path.Combine(DesktopPaths.Root,"folder-publication");
    string[] restricted=[DesktopPaths.Existing,DesktopPaths.Root,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex")];
    return await Task.Run(()=>DesktopFolderPublication.Publish(store,picker.FolderName,scratch,restricted,cancel),cancel);
-  }){Owner=this};win.ShowDialog();
+  },received,FileBoxDownload.Open){Owner=this};win.ShowDialog();
  }
  void LoadDemo(){
   if(renderPreview){LoadUxPreview();return;}

@@ -71,8 +71,10 @@ internal sealed class FileBoxWindow : ThemedWindow {
  internal readonly Wpf.MenuItem ClearItem=new(){Header="파일함 비우기"};
  internal readonly Wpf.StackPanel Rows=new();
  readonly Wpf.TextBlock status=new(){Margin=new(0,10,0,10),TextWrapping=TextWrapping.Wrap,Foreground=Brush("#CBD8DD"),MinHeight=20};
- internal FileBoxWindow(SharedFile[] items,Func<Window,SharedFile,Task> save,Action<Window>? clear=null,
-   Func<Window,CancellationToken,Task<SharedFile?>>? publish=null){
+ internal Task PendingAction {get;private set;}=Task.CompletedTask;
+ internal Task RefreshCopies {get;private set;}=Task.CompletedTask;
+ internal FileBoxWindow(SharedFile[] items,Func<Window,SharedFile,IProgress<int>,Task<string?>> save,Action<Window>? clear=null,
+   Func<Window,CancellationToken,Task<SharedFile?>>? publish=null,ReceivedFiles? received=null,Action<string>? open=null){
   Items=items.OrderByDescending(file=>file.created).ToArray();
   Title="파일함";Width=660;Height=455;
   var content=new Wpf.DockPanel{Margin=new(24)};
@@ -100,28 +102,81 @@ internal sealed class FileBoxWindow : ThemedWindow {
    Rows.IsEnabled=!busy;
    PublishButton.IsEnabled=publish!=null&&!saving;
   }
+  var buttons=new Dictionary<SharedFile,Wpf.Button>();
+  var copies=new Dictionary<SharedFile,string>();
+  int revision=0;
+  void Label(Wpf.Button button,SharedFile file,string text){
+   button.Content=text;AutomationProperties.SetName(button,file.name+" "+text);
+  }
+  void ShowAction(Wpf.Button button,SharedFile file){
+   bool local=copies.TryGetValue(file,out var path);
+   Label(button,file,local?"열기":"다운로드");
+   button.ToolTip=local?(FileBoxDownload.DirectOpen(path!)?path:"파일 탐색기에서 위치 열기"):null;
+   button.IsEnabled=true;
+  }
+  async Task Refresh(){
+   if(received==null||saving||ongoing!=null)return;
+   int ticket=++revision;
+   var snapshot=Items;
+   var paths=await Task.Run(()=>received.FindAll(snapshot));
+   if(ticket!=revision)return;
+   copies=paths;
+   foreach(var (file,button) in buttons)ShowAction(button,file);
+  }
+  Activated+=(_,_)=>RefreshCopies=Refresh();
+  Closed+=(_,_)=>revision++;
+  async Task Act(Wpf.Button button,SharedFile file,bool saveAs){
+   if(saving||ongoing!=null||!button.IsEnabled)return;
+   int ticket=++revision;
+   saving=true;status.Text="";UpdateActions();
+   try{
+    if(!saveAs&&copies.ContainsKey(file)&&received!=null&&open!=null){
+     var path=await Task.Run(()=>received.Find(file));
+     if(path==null){
+      copies.Remove(file);
+      status.Text="저장된 파일을 찾을 수 없습니다. 다시 다운로드할 수 있습니다.";
+     }else open(path);
+     return;
+    }
+    var progress=new Progress<int>(value=>{
+     if(saving&&revision==ticket)Label(button,file,value+"%");
+    });
+    string? saved=await save(this,file,progress);
+    if(saved==null)return;
+    foreach(var previous in copies.Where(pair=>string.Equals(pair.Value,saved,StringComparison.OrdinalIgnoreCase)).Select(pair=>pair.Key).ToArray()){
+     copies.Remove(previous);
+     if(buttons.TryGetValue(previous,out var oldButton))ShowAction(oldButton,previous);
+    }
+    if(received!=null&&await Task.Run(()=>received.Remember(file,saved))){
+     copies[file]=saved;status.Text=file.name+" 저장 완료";
+    }else status.Text="파일을 저장했습니다. 저장 위치를 기억할 수 없습니다.";
+   }catch(Exception e){status.Text=DesktopErrorText.Display(e.Message);}
+   finally{revision++;saving=false;ShowAction(button,file);UpdateActions();}
+  }
   void Redraw(){
-   Rows.Children.Clear();
+   revision++;buttons.Clear();Rows.Children.Clear();
    foreach(var file in Items){
     var row=new Wpf.DockPanel{LastChildFill=true};
-    var button=DesktopWindow.Button("저장");button.Tag=file;button.MinWidth=70;button.VerticalAlignment=VerticalAlignment.Center;
-    AutomationProperties.SetName(button,file.name+" 저장");Wpf.DockPanel.SetDock(button,Wpf.Dock.Right);row.Children.Add(button);
+    var button=DesktopWindow.Button("다운로드");button.Tag=file;button.MinWidth=90;button.VerticalAlignment=VerticalAlignment.Center;
+    buttons.Add(file,button);ShowAction(button,file);
+    if(received!=null&&!copies.ContainsKey(file)){Label(button,file,"확인 중…");button.IsEnabled=false;}
+    Wpf.DockPanel.SetDock(button,Wpf.Dock.Right);row.Children.Add(button);
     var details=new Wpf.StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,12,0)};
     details.Children.Add(new Wpf.TextBlock{Text=file.name,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=file.name});
     details.Children.Add(new Wpf.TextBlock{Text=FileMetadata(file),Foreground=Brush("#A8B2BC"),FontSize=12,Margin=new(0,5,0,0)});
     row.Children.Add(details);
     Rows.Children.Add(new Wpf.Border{Child=row,Background=Brush("#23282B"),BorderBrush=Brush("#353B40"),BorderThickness=new(1),
      CornerRadius=new(8),Padding=new(13,10,9,10),Margin=new(0,0,0,7)});
-    button.Click+=async(_,_)=>{
-     if(saving||ongoing!=null)return;
-     saving=true;button.Content="저장 중…";UpdateActions();
-     try{await save(this,file);}
-     finally{saving=false;button.Content="저장";UpdateActions();}
-    };
+    button.Click+=(_,_)=>PendingAction=Act(button,file,false);
+    var saveAs=new Wpf.MenuItem{Header="다른 이름으로 저장"};
+    saveAs.Click+=(_,_)=>PendingAction=Act(button,file,true);
+    button.ContextMenu=new Wpf.ContextMenu();button.ContextMenu.Items.Add(saveAs);
    }
    if(Items.Length==0)Rows.Children.Add(new Wpf.TextBlock{Text="보관 중인 파일이 없습니다.",Foreground=Brush("#A8B2BC"),Margin=new(4,20,4,4)});
    UpdateActions();
+   if(IsLoaded)RefreshCopies=Refresh();
   }
+  Loaded+=(_,_)=>RefreshCopies=Refresh();
   Redraw();
   if(publish!=null){
    PublishButton.Click+=async(_,_)=>{

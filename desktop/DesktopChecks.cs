@@ -102,6 +102,13 @@ internal static class DesktopChecks {
     Check(rejected&&File.ReadAllText(download)=="keep this existing file"&&NoDownloadStaging(),"partial staging write failure preserves the selected file and removes staging");
     FileBoxDownload.Save(box,firstFile,download);
     Check(File.ReadAllText(download)=="fixture"&&NoDownloadStaging(),"complete verified download atomically replaces the selected file without leaving staging");
+    var receipts=new ReceivedFiles(fixtureRoot);
+    Check(receipts.Remember(firstFile,download)&&new ReceivedFiles(fixtureRoot).Find(firstFile)==download&&receipts.Find(laterFile)==null,"received copy persists by publication identity, never by name or content alone");
+    Check(receipts.Find(firstFile with{expires=0})==null&&receipts.Find(firstFile with{size=0})==null,"expired or changed file metadata cannot open a stale copy");
+    Check(FileBoxDownload.DirectOpen("test.PDF")&&!FileBoxDownload.DirectOpen("test.pdf.exe")&&!FileBoxDownload.DirectOpen("file.lnk"),"shared programs and shortcuts are revealed instead of launched");
+    Check(receipts.Remember(laterFile,download)&&receipts.Find(firstFile)==null&&receipts.Find(laterFile)==download,"reusing the same destination transfers ownership of the row even when bytes and timestamps match");
+    File.AppendAllText(download," changed");
+    Check(receipts.Find(laterFile)==null,"replaced local content is no longer offered as an original download");
     var clearResult=FileBoxClear.Remove(box,new[]{firstFile});
     Check(clearResult.removed==1&&clearResult.failed==0&&box.Find(firstFile.id)==null&&box.Find(laterFile.id)!=null&&File.ReadAllText(originalFile)=="fixture","file box clear removes the selected copy and preserves later uploads and originals");
     var missing=FileBoxClear.Remove(box,new[]{firstFile});Check(missing.failed==1&&box.Find(laterFile.id)!=null,"file box clear reports changed entries without deleting others");

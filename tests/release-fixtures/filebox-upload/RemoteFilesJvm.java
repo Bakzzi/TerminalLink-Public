@@ -11,6 +11,7 @@ final class RemoteFilesJvm {
  static void run()throws Exception{
   check(Harness.cancelText(false,false).isEmpty()&&Harness.cancelText(true,false).equals("올리기 취소")&&
    Harness.cancelText(false,true).equals("받기 취소"),"Only an active upload or download exposes the matching cancel action");
+  received();
   Context context=new Context();
   ContentValues row=new ContentValues();row.put("owner_package_name",context.getPackageName());row.put("relative_path",PendingDownloads.DIRECTORY);
   row.put("is_pending",0);context.resolver.rows.put(URI,row);marker(context);
@@ -53,20 +54,71 @@ final class RemoteFilesJvm {
  static void marker(Context c){c.prefs.edit().putString("pending",URI).commit();}
  static void check(boolean ok,String label){UploadJvm.check(ok,label);}
 
+ static void received()throws Exception{
+  Harness h=new Harness();
+  JSONObject item=h.items.getJSONObject(0).put("sha256","A".repeat(64)).put("size",3)
+    .put("name","한글.txt").put("expires",System.currentTimeMillis()+86400000L);
+  Uri local=Uri.parse("content://media/external_primary/downloads/7");
+  ContentValues row=new ContentValues();
+  row.put("_id",7);row.put("owner_package_name",h.a.getPackageName());row.put("volume_name","external_primary");
+  row.put("is_pending",0);row.put("is_trashed",0);row.put("_size",3);row.put("actual_size",3);row.put("generation_added",5);
+  h.a.resolver.rows.put(local.toString(),row);
+  Button button=new Button();h.fileActions.put(FILE,button);
+  h.refreshCopies();h.fileAction(item);
+  check(button.label.equals("다운로드")&&h.confirms==1&&h.opens.isEmpty(),"untracked same-name file is never opened");
+  h.transfer=new Transfer();h.actionLabel(button,item,false);
+  check(button.label.equals("50%")&&!button.enabled&&Harness.progress(0,0).equals("저장 중…")&&Harness.progress(3,3).equals("저장 중…"),"download progress waits for verified publication before open");
+  h.transfer=null;
+  ReceivedFiles.remember(h.a,item,local);
+  h.receivedIds.clear();h.refreshCopies();
+  check(button.label.equals("열기")&&button.enabled&&h.opens.isEmpty(),"published receipt restores Open on a fresh list without launching");
+  h.fileAction(item);
+  check(h.opens.equals(List.of(local))&&h.confirms==1,"Open targets the exact saved URI once without a new download");
+  check(ReceivedFiles.find(h.a,new JSONObject(item.toString()).put("id","2".repeat(32)))==null&&
+        ReceivedFiles.find(h.a,new JSONObject(item.toString()).put("sha256","B".repeat(64)))==null&&
+        ReceivedFiles.find(h.a,new JSONObject(item.toString()).put("expires",0))==null,"different publication, digest or expired item cannot reuse a receipt");
+  for(String key:List.of("owner_package_name","is_pending","is_trashed","_size","actual_size","generation_added")){
+   Object previous=row.put(key,key.equals("owner_package_name")?"other":1);
+   check(ReceivedFiles.find(h.a,item)==null,"reject stale download with changed "+key);
+   row.put(key,previous);
+  }
+  h.a.resolver.fail=true;h.refreshCopies();h.a.resolver.fail=false;h.refreshCopies();
+  check(button.label.equals("열기"),"a temporary provider error does not erase the receipt");
+  h.a.resolver.rows.clear();h.fileAction(item);
+  check(button.label.equals("다운로드")&&h.confirms==1&&h.opens.size()==1,"deletion resets Open without launching or downloading automatically");
+  h.fileAction(item);check(h.confirms==2,"download is available again after deletion");
+ }
+ static final class Button {
+  String label;boolean enabled;
+  void setText(String s){label=s;}void setContentDescription(String s){}void setEnabled(boolean b){enabled=b;}
+ }
+ static final class AlertDialog {}
+ static final class Transfer {
+  String id=FILE;long received=1,length=2;
+  static String mimeFor(String name){return "text/plain";}
+ }
  static final class Harness {
+  int confirms,rowVersion;boolean opening;
+  AlertDialog dialog=new AlertDialog();Object rows=new Object();Transfer transfer;
+  final java.util.concurrent.Executor disk=Runnable::run;
+  final Map<String,Button> fileActions=new HashMap<>();
+  final Set<String> receivedIds=new HashSet<>(),checkedIds=new HashSet<>();
+  final List<Uri> opens=new ArrayList<>();
+  void open(Uri uri,String type,boolean share){opens.add(uri);}
+  void confirmDownload(JSONObject item){confirms++;}
   final Viewer a=new Viewer();final List<JSONObject> sent=new ArrayList<>();
   JSONArray items=new JSONArray().put(MainActivity.obj("id",FILE));
   boolean closed,supported=true;int refreshes;
   /* DELETE_FIELDS */
   boolean canSend(){return a.link.writable;}
-  boolean busy(){return deleting!=null;}
+  boolean busy(){return deleting!=null||transfer!=null;}
   void setInfo(String text){}
   void refresh(boolean preserve){refreshes++;}
   void render(){}
   void send(JSONObject packet){sent.add(packet);}
   /* DELETE_METHODS */
  }
- static final class Viewer {final Link link=new Link();final Ui ui=new Ui();}
+ static final class Viewer extends Context {final Link link=new Link();final Ui ui=new Ui();}
  static final class Link {boolean writable=true;SecureClient client=new SecureClient();void schedulePark(){}}
- static final class Ui {Runnable posted;void postDelayed(Runnable r,int delay){posted=r;}void removeCallbacks(Runnable r){if(posted==r)posted=null;}}
+ static final class Ui {void post(Runnable r){r.run();}Runnable posted;void postDelayed(Runnable r,int delay){posted=r;}void removeCallbacks(Runnable r){if(posted==r)posted=null;}}
 }
