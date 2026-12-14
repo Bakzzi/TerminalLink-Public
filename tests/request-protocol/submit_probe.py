@@ -9,7 +9,10 @@ parser.add_argument("--codex", type=Path, required=True)
 parser.add_argument("--writer", type=Path, required=True)
 parser.add_argument("--desktop", action="store_true")
 parser.add_argument("--commands", action="store_true", help="Verify native menu transitions and actual provider settings")
+parser.add_argument("--requests", action="store_true", help="Actual async requests. Requires the test-hook connector and Release request-records fixture")
 args = parser.parse_args()
+if args.requests and (args.desktop or args.commands):
+    parser.error("--requests uses only the common connector worker")
 binary, writer = (p.resolve(strict=True) for p in (args.codex, args.writer))
 root = Path(__file__).resolve().parents[2] / "build" / "tests" / ("submit-" + uuid.uuid4().hex)
 home, work = root / "home", root / "workspace"
@@ -20,11 +23,19 @@ env = {name: value for name, value in os.environ.items()
        if name.upper() in {"WINDIR","SYSTEMROOT","SYSTEMDRIVE","TEMP","TMP","COMSPEC","PATH","PATHEXT","USERNAME","COMPUTERNAME","PROGRAMFILES"}}
 env.update(CODEX_HOME=str(home), TERM="xterm-256color", HOME=str(home), USERPROFILE=str(home),
            APPDATA=str(home / "roaming"), LOCALAPPDATA=str(home / "local"))
-if subprocess.check_output([binary, "--version"], env=env, cwd=work, text=True).strip() != "codex-cli 0.163.0":
+version = subprocess.check_output([binary, "--version"], env=env, cwd=work, text=True).strip()
+if version != "codex-cli 0.163.0" and not (args.requests and version == "codex-cli 0.177.4"):
     raise SystemExit("Review the local fixture before using a different CLI")
 calls = queue.Queue()
 settings = queue.Queue()
 
+questions = [
+    dict(title="첫째 질문입니다. " + "긴 문장을 여러 줄로 표시할 때 질문과 선택지가 올바르게 연결되는지 확인합니다. " * 3 + "어느 쪽인가요?", options=["처음", "중간", "마지막"]),
+    dict(title="Which color?", options=["Red", "Blue"]),
+    dict(title="Write a numbered response."),
+]
+if args.requests:
+    env["TERMINALLINK_TEST_REQUEST_HOME"] = str(home)
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -52,6 +63,14 @@ class Provider(http.server.BaseHTTPRequestHandler):
         emit({"type": "response.created", "response": dict(response, status="in_progress", output=[])})
         item = {"type": "message", "id": "msg_" + uuid.uuid4().hex, "role": "assistant",
                 "content": [{"type": "output_text", "text": "Fixture received."}]}
+        if args.requests and body.get("tools"):
+            if getattr(self.server, "asked", False):
+                # Do not end the outstanding turn while the other answers are being selected.
+                time.sleep(40)
+                return
+            self.server.asked = True
+            item = dict(type="function_call", id="fc_fixture", call_id="call_fixture",
+                        name="request_user_input_async", arguments=json.dumps(dict(questions=questions)))
         for phase in ["added", "done"]:
             emit({"type": "response.output_item." + phase, "output_index": 0, "item": item})
         emit({"type": "response.completed", "response": dict(response, status="completed", output=[item],
@@ -77,8 +96,11 @@ stream_max_retries = 0
 enabled = false
 [features]
 shell_tool = false
+plugins = false
+remote_plugin = false
+plugin_sharing = false
 """, encoding="utf-8")
-if args.commands:
+if args.commands or args.requests:
     # No real model cache, credentials or network provider. Reproduce the
     # installed CLI's menu, including the second page of reasoning options.
     models = []
@@ -93,7 +115,7 @@ if args.commands:
             base_instructions="Synthetic loopback replies", supports_reasoning_summaries=True,
             default_reasoning_summary="auto", support_verbosity=False,
             truncation_policy=dict(mode="tokens", limit=10000), supports_parallel_tool_calls=False,
-            experimental_supported_tools=[], input_modalities=["text"]))
+            experimental_supported_tools=["request_user_input_async"] if args.requests else [], input_modalities=["text"]))
     catalog = home / "models.json"
     catalog.write_text(json.dumps(dict(models=models)), encoding="utf-8")
     config = home / "config.toml"
@@ -120,7 +142,7 @@ try:
         raise C.WinError()
     started = times[0].value + 504911232000000000
     agent = subprocess.Popen([str(writer), "--console-agent", str(tui.pi.pid), str(started)] +
-                             ([] if args.desktop else ["Full" if args.commands else "None"]), cwd=work, env=env,
+                             ([] if args.desktop else ["Full" if args.commands or args.requests else "None"]), cwd=work, env=env,
                              creationflags=subprocess.CREATE_NO_WINDOW,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     receipts = queue.Queue()
@@ -128,11 +150,66 @@ try:
     def observe():
         for line in agent.stdout:
             data = json.loads(line)
+            if args.requests and "frame" in data:
+                frames.append(data["frame"])
             if args.commands and "frame" in data:
                 frames.append(data["frame"]["text"])
             if "notificationResult" in data or "error" in data:
                 receipts.put(data)
     threading.Thread(target=observe, daemon=True).start()
+    if args.requests:
+        cursor_reader = Path(__file__).resolve().parents[2] / "tests/request-records/bin/Release/net10.0/Fixture.exe"
+        tui.write(b"test request")
+        time.sleep(.45)
+        tui.write(b"\r")
+        for _ in range(100):
+            if frames and "to answer" in frames[-1]["text"]:
+                break
+            time.sleep(.06)
+        frame = frames[-1]
+        assert "to answer" in frame["text"], frame["text"][-800:]
+        path, = home.glob("sessions/**/*.jsonl")
+        # Only the disposable child CLI attached to our own private ConPTY.
+        pid, = [i for i in frame["peers"] if i not in (tui.pi.pid, agent.pid)]
+        k.OpenProcess.restype = H
+        handle = k.OpenProcess(4096, False, pid)
+        try:
+            if not k.GetProcessTimes(handle, *[C.byref(t) for t in times]):
+                raise C.WinError()
+        finally:
+            k.CloseHandle(H(handle))
+        identity = frame["session"] + "/" + str(pid) + ":" + str(times[0].value + 504911232000000000)
+        expected = []
+        for index, choice, text in [(1, 1, ""), (2, -1, "1. 직접 입력한 답변"), (0, -1, "한글 입력 확인")]:
+            cursor = json.loads(subprocess.check_output([cursor_reader, "--fixture-cursor", path], env=env))
+            question = questions[index]
+            options = question.get("options", [])
+            nonce = str(uuid.uuid4())
+            command = dict(op="notificationInput", request=nonce, kind="request", thread=cursor["Thread"],
+                           requestKey="call_fixture:" + str(index), question=question["title"],
+                           choices=options + ["직접 입력"] if options else [], choice=choice, text=text,
+                           confirmReceipt=True, resumeRequest=dict(Identity=identity, Cursor=cursor, Daemon=""))
+            begin = time.monotonic()
+            agent.stdin.write((json.dumps(command) + "\n").encode())
+            agent.stdin.flush()
+            result = receipts.get(timeout=20)
+            assert result.get("notificationResult") == nonce and result.get("delivery") == "Accepted", (result, frames[-1]["text"][-900:])
+            expected.append((index, options[choice] if choice >= 0 else text))
+            print("PASS one write", version, index, round(time.monotonic() - begin, 3), flush=True)
+        time.sleep(.45)
+        received = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            p = json.loads(line)["payload"]
+            if p.get("role") != "user":
+                continue
+            for part in p["content"]:
+                text = part.get("text", "")
+                if text.startswith("<send_user_message_question_reply>"):
+                    for reply in json.loads(text.split(">", 1)[1].rsplit("<", 1)[0]):
+                        received.append((json.loads(reply["questionItemId"])[2], reply["answer"]))
+        assert received == expected and "Queued follow-up inputs" not in frames[-1]["text"][-600:], received
+        print("PASS exact receipts, no duplicates or stale requests", flush=True)
+        sys.exit(0)
     if args.commands:
         def write(op, **payload):
             agent.stdin.write((json.dumps(dict(op=op, **payload)) + "\n").encode())

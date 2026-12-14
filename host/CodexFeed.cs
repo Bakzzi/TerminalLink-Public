@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 namespace TerminalLink;
 internal record ConversationMessage(string role,string phase,string text,long sequence=0);
 internal record QueuedQuestion(string id,string title,string[] options,string turn=""){
+ internal long LocalStart {get;init;}
  internal long RemoteStart {get;init;}
  internal string RemoteTurn {get;init;}="";
 }
@@ -19,6 +20,7 @@ internal record Conversation(string id,ConversationMessage[] messages,bool earli
  // Never serialize the private grouping key or the model catalog with chat history.
  internal WeeklyUsage? PrimaryUsage {get;init;}
  internal CodexCatalog? RemoteCatalog {get;init;}
+ internal VerifiedRecordReader.RequestCursor? LocalCursor {get;init;}
 }
 internal sealed class CodexFeed {
  string? path,boundThread;long nextFind;Conversation? latest;
@@ -112,8 +114,9 @@ internal sealed class CodexFeed {
     else if(!skippingLine&&partial.Length<256&&segment.Length>0)
      skippingLine=SkipJoinedPrefix(partial.GetBuffer().AsSpan(0,(int)partial.Length),segment.Span);
     if(!skippingLine){
+     long lineStart=offset-length+start-partial.Length;
      if(end<0||partial.Length!=0)partial.Write(segment.Span);
-     if(end>=0)changed|=AddRecord(partial.Length==0?segment:partial.GetBuffer().AsMemory(0,checked((int)partial.Length)));
+     if(end>=0)changed|=AddRecord(partial.Length==0?segment:partial.GetBuffer().AsMemory(0,checked((int)partial.Length)),lineStart);
     }
     if(end<0)break;
     skippingLine=false;
@@ -184,7 +187,10 @@ internal sealed class CodexFeed {
   if(latest!=null||history.Count!=0||questions.Count!=0)throw new InvalidOperationException();
   activeTurn=turn;
  }
- internal bool AddRecord(ReadOnlyMemory<byte> data){
+ internal void ResumeLocalRequest(string thread,long position,string turn){
+  RestoreRequestTurn(turn);threadId=thread;offset=position;
+ }
+ internal bool AddRecord(ReadOnlyMemory<byte> data,long localStart=0){
   try{using var doc=JsonDocument.Parse(data);var item=doc.RootElement;
    if(item.ValueKind!=JsonValueKind.Object||!item.TryGetProperty("payload",out var payload)||payload.ValueKind!=JsonValueKind.Object)return false;
    if(item.Str("type")=="session_meta"){threadId=payload.Str("id");return true;}
@@ -236,8 +242,8 @@ internal sealed class CodexFeed {
     // Replay a whole overlapping queue, including earlier siblings already
     // answered in legacy quoted form, and restore the inherited turn ID.
     string priorTurn=activeTurn;
-    if(start>0&&questions.Count>0){start=questions[0].RemoteStart;priorTurn=questions[0].RemoteTurn;}
-    int i=0;foreach(var q in pending.EnumerateArray()){string id=completed.Str("id")+":"+(i++);if(q.ValueKind!=JsonValueKind.Object||questions.Any(x=>x.id==id))continue;var options=q.TryGetProperty("options",out var opts)&&opts.ValueKind==JsonValueKind.Array?opts.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()??"").ToArray():Array.Empty<string>();string requestTurn=payload.Str("turn_id") is {Length:>0} turn?turn:activeTurn;questions.Add(new(id,q.Str("title"),options,requestTurn){RemoteStart=start,RemoteTurn=priorTurn});questionTurns[id]=requestTurn;}
+    if((start>0||localStart>0)&&questions.Count>0){start=questions[0].RemoteStart;localStart=questions[0].LocalStart;priorTurn=questions[0].RemoteTurn;}
+    int i=0;foreach(var q in pending.EnumerateArray()){string id=completed.Str("id")+":"+(i++);if(q.ValueKind!=JsonValueKind.Object||questions.Any(x=>x.id==id))continue;var options=q.TryGetProperty("options",out var opts)&&opts.ValueKind==JsonValueKind.Array?opts.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()??"").ToArray():Array.Empty<string>();string requestTurn=payload.Str("turn_id") is {Length:>0} turn?turn:activeTurn;questions.Add(new(id,q.Str("title"),options,requestTurn){LocalStart=localStart,RemoteStart=start,RemoteTurn=priorTurn});questionTurns[id]=requestTurn;}
     return true;
    }
    if(item.Str("type")!="response_item"||payload.Str("type")!="message")return false;

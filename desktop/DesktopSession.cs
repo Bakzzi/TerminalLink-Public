@@ -403,7 +403,7 @@ internal sealed class DesktopSession : IDisposable {
    string nonce=receipt!.SubmissionId;
    var command=pending?JsonSerializer.SerializeToElement(new{op="requestStatus",request=nonce,id=tab.Id}):JsonSerializer.SerializeToElement(new{op="notificationInput",request=nonce,id=tab.Id,kind="request",thread,requestKey=question.id,question=question.title,choices=question.options.Length>0?question.options.Append("직접 입력").ToArray():question.options,choice,text});
    JsonElement result;
-   try{result=await RequestClient.Send(command,ct);}catch(RequestNotSentException)when(!pending){tab.RequestSubmissions.TryRemove(identity,out _);throw;}catch(Exception e)when(e is IOException or TimeoutException or OperationCanceledException){throw new RequestPendingException("전송 결과를 확인하지 못했습니다. ‘전송 결과 확인’을 눌러 주세요. 자동으로 다시 보내지 않습니다. "+e.Message);}
+   try{result=await RequestClient.Send(command,ct);}catch(RequestNotSentException)when(!pending){tab.RequestSubmissions.TryRemove(identity,out _);throw;}catch(Exception e)when(e is IOException or TimeoutException or OperationCanceledException){throw new RequestPendingException("전송 결과를 확인하고 있습니다. "+e.Message);}
    if(result.Bool("ok")&&result.Str("delivery")=="Accepted"){tab.RequestSubmissions.TryRemove(identity,out _);return;}
    if(result.Bool("requestEnded")){
     tab.EndRequest(thread,question);

@@ -115,6 +115,19 @@ public partial class DesktopWindow {
   check(card.SendButton.IsEnabled&&card.Draft.IsReadOnly&&card.SendButton.Content.ToString()=="전송 결과 확인"&&submits==2,"unknown delivery preserves immutable draft and offers only status lookup");
   response=new(TaskCreationOptions.RunContinuationsAsynchronously);pending=card.Submit();response.SetResult();await pending;
   check(card.Complete&&tab.RequestDrafts.Count==0&&submits==3,"successful request closes once and clears only its draft");
+  var receiptTab=new DesktopTab(new(new(0,0,"fixture","WindowsTerminal"),4,1,"fixture"));
+  receiptTab.Accept(frame,conversation);
+  int sends=0,lookups=0;
+  var automatic=new RequestCard(receiptTab,q,(choice,text,lookup)=>{
+   if(lookup){lookups++;return Task.CompletedTask;}
+   sends++;receiptTab.RequestSubmissions[(conversation.id,q.id)]=new(conversation.id,q,"submission");
+   return Task.FromException(new RequestPendingException("receiptTab"));
+  });
+  await automatic.Pick(1);
+  receiptTab.Accept(frame,conversation with{id="other-thread",requests=[]});
+  for(int i=0;i<60&&!automatic.Complete;i++)await Task.Delay(50);
+  check(automatic.Complete&&sends==1&&lookups==1&&receiptTab.RequestSubmissions.IsEmpty&&!receiptTab.HasDraft,
+   "one click reaches a delayed durable receipt across a thread switch without sending the answer again");
   var native=q with{id="",options=new[]{"One","Two","직접 입력"}};tab.Accept(frame,conversation with{requests=new[]{native}});card=Open(native);
   check(card.Choices.Count==2&&card.Draft.Visibility==Visibility.Visible,"native follow-up displays direct input exactly once");
   tab.Accept(frame,conversation);card=Open(q,false);check(card.Draft.Visibility==Visibility.Collapsed&&card.Choices.Count==2,"approval-only requests cannot switch to free-text input");

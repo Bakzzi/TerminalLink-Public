@@ -84,6 +84,39 @@ internal static class NativeRequestChecks {
    check(reply.Str("delivery")=="Rejected","update pause still rejects a new request write before dispatch");
   }finally{if(Directory.Exists(scope))Directory.Delete(scope,true);}
   LateOriginal(record,chat,q,check);
+  Redraw(check);
+ }
+ static void Redraw(Action<bool,string> check){
+  var q=new QueuedQuestion("second:0","두 번째 질문",["하나","둘"],"turn");
+  var chat=new Conversation("fixture",[],false,[new("first:0","다른 질문",["First"]),q]);
+  const string text="직접 답변";
+  string value="<send_user_message_question_reply>"+JsonSerializer.Serialize(new[]{new{answer=text,question=q.title,
+   questionItemId=JsonSerializer.Serialize(new object[]{"request_user_input_async","second",0})}})+"</send_user_message_question_reply>";
+  var record=chat with{messages=[new("user","",value,1)],requests=[chat.requests![0]]};
+  var command=JsonSerializer.SerializeToElement(new{request="synthetic",kind="request",thread=chat.id,requestKey=q.id,question=q.title,choices=q.options.Append("직접 입력"),text,choice=-1,confirmReceipt=true});
+  int phase=0,stale=0,keys=0,pastes=0,enter=0;
+  ConsoleFrame Frame(){
+   int page=stale-->0?phase-1:phase;
+   string body=page switch{
+    0=>"• Queued follow-up inputs\n ? 2 questions\n shift+← to answer",
+    1=>"• Queued follow-up inputs\n\n1 of 2\n다른 질문\n\n› 1. First\n2. Other\nenter submit ctrl+] skip shift+→ main prompt shift+← next question",
+    _=>"• Queued follow-up inputs\n\n2 of 2\n두 번째 질문\n\n"+(page==2?"› ":"")+"1. 하나\n"+
+      (page==3?"› ":"")+"2. 둘\n"+(page>=4?"› ":"")+"3. "+(page==5?text:"Other")+"\nenter submit ctrl+] skip shift+→ prev question"
+   };
+   return new("fixture",body,86,28,0,0,[]);
+  }
+  void Key(string key,bool alt){
+   if(key=="ENTER"){enter++;return;}
+   if(key!=(phase<2?"SHIFT_LEFT":"DOWN")||alt)throw new IOException("unexpected key");
+   keys++;phase++;stale=phase==2?5:2;
+  }
+  var result=JsonSerializer.SerializeToElement(NotificationInput.ExecuteCore(Frame,()=>enter==0?chat:record,
+   answer=>{if(answer!=text)throw new IOException("unexpected answer");phase++;pastes++;stale=4;},Key,command));
+  check(result.Str("delivery")=="Accepted"&&keys==4&&pastes==1&&enter==1,
+   "delayed editor, previous question, selection and paste settle without a duplicate input");
+  int reads=0;phase=4;stale=0;enter=pastes=0;
+  result=JsonSerializer.SerializeToElement(NotificationInput.ExecuteCore(Frame,()=>{if(++reads==2)phase=5;return chat;},_=>pastes++,Key,command));
+  check(result.Str("delivery")=="Rejected"&&pastes==0&&enter==0,"a PC draft appearing during validation is never overwritten or submitted");
  }
  static void LateOriginal(Conversation record,Conversation chat,QueuedQuestion question,Action<bool,string> check){
   var journal=new MemoryJournal();

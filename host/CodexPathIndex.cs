@@ -130,7 +130,11 @@ internal sealed class CodexPathIndex : IDisposable {
 }
 
 internal static class CodexPaths {
- internal static readonly string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
+ internal static readonly string Home=
+#if TESTING
+  Environment.GetEnvironmentVariable("TERMINALLINK_TEST_REQUEST_HOME")??
+#endif
+  Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
  internal static readonly CodexPathIndex Rollouts=new(Path.Combine(Home,"sessions"),"rollout-*.jsonl",true);
  internal static readonly CodexPathIndex Locks=new(Path.Combine(Home,"thread-writer-locks"),"*.lock",false);
 }

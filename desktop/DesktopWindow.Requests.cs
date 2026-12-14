@@ -19,13 +19,14 @@ public partial class DesktopWindow {
  }
  RequestCard CreateRequest(DesktopTab tab,string thread,QueuedQuestion question,bool free){
   return new(tab,question,async(choice,text,statusOnly)=>{
-   if(closing||selected!=tab||phoneView||terminalView)throw new IOException("답변할 대화 탭을 다시 확인해 주세요.");
+   if(closing)throw new RequestPendingException("앱 종료 중입니다.");
+   if(!statusOnly&&(selected!=tab||phoneView||terminalView))throw new IOException("답변할 대화 탭을 다시 확인해 주세요.");
    if(demo){if(DemoAnswer!=null)await DemoAnswer(question,choice,text,statusOnly);return;}
    WakeRead();
    await Task.Run(()=>session.Answer(tab,thread,question,choice,text,life.Token,statusOnly));
   },free,thread,()=>{
    if(!closing&&selected==tab){RenderState();WakeRead();}
-  });
+  },life.Token);
  }
  bool RenderRequests(DesktopTab tab){
   var cards=requestCards.GetOrCreateValue(tab);

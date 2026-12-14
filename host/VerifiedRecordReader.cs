@@ -7,7 +7,11 @@ namespace TerminalLink;
 // The parser already buffers an incomplete UTF-8/JSONL row. This reader
 // decides when that parser's cursor can be reused and publishes only a stable read.
 internal sealed class VerifiedRecordReader {
- readonly record struct Stamp(ulong Volume,ulong File,long Length,DateTime Written,string Head,string Tail);
+ internal readonly record struct Stamp(ulong Volume,ulong File,long Length,DateTime Written,string Head,string Tail);
+ // Only passed from the connector to its private console worker, never in client JSON.
+ internal sealed record RequestCursor(string Path,string Thread,long Position,string Turn,Stamp Prefix);
+ readonly RequestCursor? resume;
+ internal VerifiedRecordReader(RequestCursor? resume=null){this.resume=resume;}
  CodexFeed? parser;
  Stamp? last;
  string? source;
@@ -22,12 +26,19 @@ internal sealed class VerifiedRecordReader {
  internal Conversation? Read(string path){
   using var input=Open(path);
   var before=ReadStamp(input);
+  if(resume!=null){
+   if(path!=resume.Path||resume.Position<=0||resume.Position>=resume.Prefix.Length||
+      !SamePrefix(input,last??resume.Prefix))
+    throw new IOException("요청의 대화 원본 파일이 바뀌었습니다.");
+  }
   if(!string.Equals(source,path,StringComparison.OrdinalIgnoreCase)){last=null;parser=null;}
   if(last==before)return Snapshot;
   bool append=last is {} prior&&before.Volume==prior.Volume&&before.File==prior.File&&before.Length>prior.Length&&
    Boundary(input,0,Math.Min(prior.Length,256))==prior.Head&&
    Boundary(input,Math.Max(0,prior.Length-256),Math.Min(prior.Length,256))==prior.Tail;
   var staged=append&&parser!=null?parser:new CodexFeed();
+  var previous=staged.Snapshot;
+  if(resume!=null&&!ReferenceEquals(staged,parser))staged.ResumeLocalRequest(resume.Thread,resume.Position,resume.Turn);
   try{
 #if TESTING
    AfterSample?.Invoke();
@@ -36,7 +47,11 @@ internal sealed class VerifiedRecordReader {
    if(!SamePrefix(input,before))throw new IOException("대화 기록을 읽는 동안 파일이 바뀌었습니다.");
    using(var current=Open(path))if(!SamePrefix(current,before))throw new IOException("대화 원본 파일이 바뀌었습니다.");
    parser=staged;last=before;source=path;
-   return Snapshot=staged.Snapshot;
+   var chat=staged.Snapshot;
+   if(previous!=null&&ReferenceEquals(previous,chat))return Snapshot;
+   if(resume==null&&chat?.requests is [{LocalStart:>0} first,..])
+    chat=chat with{LocalCursor=new(path,chat.id,first.LocalStart,first.RemoteTurn,before)};
+   return Snapshot=chat;
   }catch{
    // An incremental parser can have accepted a prefix of an inconsistent
    // read. Its old, immutable snapshot remains visible to the caller.

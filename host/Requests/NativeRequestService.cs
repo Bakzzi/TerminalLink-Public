@@ -128,7 +128,7 @@ internal sealed class NativeRequestService : IDisposable {
             if(view.Life!=LifeState.Open)return Reply(nonce,false,"Rejected","이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.",ended:manager.Ended(view.Definition.Key));
             var command = new AnswerCommand(nonce, view.Definition.Key, view.Revision, new() { [q.Id] = [answer] });
             long originalAfter=chat.messages.LastOrDefault()?.sequence??0;
-            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition,choice), token,receiptOwner,originalAfter));
+            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition,choice,chat), token,receiptOwner,originalAfter));
         } catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException) {
             var saved=manager.Status(nonce);
             if(saved?.Key.Instance==id&&saved.Key.Thread==message.Str("thread")&&saved.Key.Item==message.Str("requestKey"))return Result(saved);
@@ -141,16 +141,43 @@ internal sealed class NativeRequestService : IDisposable {
         _ => "답변 도착 여부를 확인 중입니다. 자동으로 다시 보내지 않습니다."
     }, result.Id,manager.Ended(result.Key));
     static JsonElement Reply(string nonce, bool ok, string delivery, string message, string submissionId = "",bool ended=false) => JsonSerializer.SerializeToElement(new { type = "notificationResult", request = nonce, ok, delivery, message, submissionId, requestEnded=ended });
-    sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null,int? selected = null) : IRequestAdapter, IRequestFailureInfo {
+    sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null,int? selected = null,Conversation? observed=null) : IRequestAdapter, IRequestFailureInfo {
         public string RejectionCode { get; private set; }="RejectedBeforeWrite";
         public async Task<DispatchOutcome> Dispatch(AnswerCommand command, CancellationToken cancellation) {
             var q = definition?.Questions.Single();
             if (q == null) return DispatchOutcome.RejectedBeforeWrite;
             string answer = command.Answers[q.Id].Single(); int choice = selected ?? Array.FindIndex(q.Options, o => o.Label == answer);
             var choices = q.Options.Length == 0 ? Array.Empty<string>() : q.Options.Select(o => o.Label).Append("직접 입력").ToArray();
-            var resumeRequest=RemoteCodexFeed.ForRequest(terminal.ObservedFrame,terminal.Conversation,command.Key.Thread,q.Id);
-            using var writer=new ConsoleBridge(terminal.Target,ConsoleCapture.None);
-            var result = await writer.Notification(JsonSerializer.SerializeToElement(new { op = "notificationInput", request = command.SubmissionId, kind = "request", resumeRequest, thread = command.Key.Thread, requestKey = q.Id, question = q.Title, choices, followup = true, questionKind = true, choice, text = choice < 0 ? answer : "", confirmReceipt = true }), cancellation, TimeSpan.FromSeconds(50));
+            object? resumeRequest=null;
+            JsonElement packet;
+            ConsoleBridge writer;
+            try{
+                var thread=command.Key.Thread;
+                var requestTurn=observed?.requests?.FirstOrDefault(x=>x.id==q.Id)?.turn??"";
+                long until=Environment.TickCount64+3000;
+                while(true){
+                    var frame=terminal.ObservedFrame;
+                    var chat=terminal.Conversation;
+                    if(ConversationReader.IsOriginal(chat)&&(chat!.id!=thread||chat.requests?.Any(x=>x.id==q.Id)!=true))
+                        throw new IOException("이미 끝난 요청입니다.");
+                    resumeRequest=(object?)LocalDaemonFeed.ForRequest(frame,chat,thread,q.Id)
+                        ?? RemoteCodexFeed.ForRequest(frame,chat,thread,q.Id);
+                    if(resumeRequest!=null||observed?.LocalCursor==null)break;
+                    if(Environment.TickCount64>=until)throw new IOException("알림의 대화 기록을 확인하지 못했습니다. 앱에서 다시 연결하세요.");
+                    await Task.Delay(100,cancellation);
+                }
+                packet=JsonSerializer.SerializeToElement(new { op = "notificationInput", request = command.SubmissionId, kind = "request", resumeRequest, thread, requestTurn, requestKey = q.Id, question = q.Title, choices, followup = true, questionKind = true, choice, text = choice < 0 ? answer : "", confirmReceipt = true });
+                ConsoleBridge.InputLine(packet);
+                writer=new ConsoleBridge(terminal.Target,ConsoleCapture.None);
+            }catch(Exception ex)when(ex is IOException or OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException){
+                RejectionCode=RequestFailure.Code(ex.Message);return DispatchOutcome.RejectedBeforeWrite;
+            }
+            using var worker=writer;
+            JsonElement result;
+            try{result=await worker.Notification(packet,cancellation,TimeSpan.FromSeconds(50));}
+            catch(IOException ex)when(ex is not UnconfirmedConsoleInputException){
+                RejectionCode=RequestFailure.Code(ex.Message);return DispatchOutcome.RejectedBeforeWrite;
+            }
             if(result.Str("delivery")=="Rejected")RejectionCode=RequestFailure.Code(result.Str("message"));
             return result.Str("delivery") switch { "Accepted" => DispatchOutcome.Accepted, "Rejected" => DispatchOutcome.RejectedBeforeWrite, _ => DispatchOutcome.SentUnconfirmed };
         }

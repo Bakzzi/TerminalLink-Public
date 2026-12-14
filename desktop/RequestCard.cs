@@ -32,7 +32,11 @@ internal sealed class RequestCard : Wpf.Border {
  DesktopRequestReceipt? receipt;
  Conversation? inspected;
  internal bool HasDraft=>tab.RequestDrafts.ContainsKey(draftKey);
- internal RequestCard(DesktopTab tab,QueuedQuestion question,Func<int,string,bool,Task> answer,bool allowFree=true,string? originalThread=null,Action? changed=null){
+ readonly CancellationToken life;
+ bool checking;
+ long checkUntil;
+ internal RequestCard(DesktopTab tab,QueuedQuestion question,Func<int,string,bool,Task> answer,bool allowFree=true,string? originalThread=null,Action? changed=null,CancellationToken life=default){
+  this.life=life;
   this.tab=tab;Question=question;this.answer=answer;AllowFree=allowFree;Thread=originalThread??tab.Original?.id??"";this.changed=changed??(()=>{});
   draftKey=System.Text.Json.JsonSerializer.Serialize(new{Thread,question,allowFree});
   CornerRadius=new(17);Margin=new(0,4,4,3);Padding=new(15,11,15,11);
@@ -101,9 +105,10 @@ internal sealed class RequestCard : Wpf.Border {
   Selected=index;error="";Save();Refresh();
   if(AllowFree)await Submit(index);
  }
- internal async Task Submit(int directChoice=-1){
+ internal async Task Submit(int directChoice=-1,bool statusOnly=false){
   if(Sending||Complete)return;
   Refresh();
+  if(statusOnly&&!Pending)return;
   if(Complete||!Pending&&(!tab.Ready||!tab.CanClose||!Matches()))return;
   int choice=-1;string text="";
   if(!Pending){
@@ -129,6 +134,21 @@ internal sealed class RequestCard : Wpf.Border {
    error=DesktopErrorText.Display(e.Message);
   }finally{Sending=false;Refresh();changed();}
  }
+ // Follow the durable submission, even while a different tab is selected.
+ // Status checks must never turn into another answer if the receipt goes away.
+ async Task FollowReceipt(){
+  checking=true;
+  if(checkUntil==0)checkUntil=Environment.TickCount64+300000;
+  try{
+   for(int pass=0;Environment.TickCount64<checkUntil;pass++){
+    await Task.Delay(pass==0?1500:5000,life);
+    if(life.IsCancellationRequested||Complete||!Pending||!tab.RequestSubmissions.TryGetValue((Thread,Question.id),out var pending)||
+       !DesktopTab.SameRequest(Question,pending.Question))return;
+    await Submit(statusOnly:true);
+   }
+  }catch(OperationCanceledException)when(life.IsCancellationRequested){}
+  finally{checking=false;}
+ }
  internal bool Matches()=>tab.MatchesRequest(Thread,Question)&&(Question.id.Length>0||AllowFree==tab.NativeFree);
  void Finish(){
   if(Complete)return;
@@ -150,6 +170,8 @@ internal sealed class RequestCard : Wpf.Border {
    if(Draft.Text.Length==0)tab.RequestDrafts.Remove(draftKey);
    else if(tab.RequestDrafts.TryGetValue(draftKey,out var saved))tab.RequestDrafts[draftKey]=saved with{Resolved=true,Receipt=null};
   }
+  if(!checking&&!Sending&&Pending&&!life.IsCancellationRequested&&(checkUntil==0||Environment.TickCount64<checkUntil)&&Question.id.Length>0&&
+     tab.RequestSubmissions.ContainsKey((Thread,Question.id)))_=FollowReceipt();
   bool same=Matches(),ready=tab.Ready&&same&&tab.CanClose;
   expired=!Pending&&!Sending&&(ended||tab.Ready&&tab.Original?.id==Thread&&!same&&(Question.id.Length==0||tab.Original.requests!=null));
   Draft.IsReadOnly=Sending||Pending||expired;
@@ -165,11 +187,11 @@ internal sealed class RequestCard : Wpf.Border {
   }
   copy.Visibility=expired&&Draft.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
   dismiss.Visibility=expired?Visibility.Visible:Visibility.Collapsed;
-  SendButton.Visibility=expired?Visibility.Collapsed:Visibility.Visible;
+  SendButton.Visibility=expired||Pending&&Question.id.Length==0?Visibility.Collapsed:Visibility.Visible;
   SendButton.Content=Sending?Pending?"확인 중…":"전송 중…":Pending?"전송 결과 확인":AllowFree?"답변 ↑":"선택 확인";
   SendButton.IsEnabled=!Sending&&(Pending||ready&&(AllowFree?!string.IsNullOrWhiteSpace(Draft.Text):Selected>=0));
   Status.Text=Sending?Pending?"전송 결과를 확인하고 있습니다.":"답변을 보내고 있습니다.":
-   Pending?error.Length>0?error:"자동으로 다시 보내지 않습니다. 전송 결과를 확인하세요.":
+   Pending?checking||Question.id.Length==0?"답변 도착 여부를 확인하고 있습니다.":error.Length>0?error:"전송 결과를 확인하세요.":
    expired?"종료되거나 변경된 요청입니다. 남은 초안은 복사할 수 있습니다.":
    !ready?"원본 확인 중입니다. 작성한 답변은 유지됩니다.":error;
   Status.Visibility=Status.Text.Length==0?Visibility.Collapsed:Visibility.Visible;

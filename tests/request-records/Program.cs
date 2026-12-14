@@ -9,7 +9,11 @@ internal static class Program {
  static void Reset(){records.Clear();feed=new();Record(new{type="session_meta",payload=new{id="fixture"}});Record(new{type="event_msg",payload=new{type="task_started",turn_id="turn"}});}
  static void Check(bool yes,string name){if(!yes)throw new Exception(name);Console.WriteLine("PASS "+name);}
  static int Count=>feed.Snapshot!.requests!.Length;
- static void Main(){
+ static void Main(string[] args){
+  if(args is ["--fixture-cursor",var file]){
+   var snapshot=new VerifiedRecordReader().Read(Path.GetFullPath(file));
+   Console.WriteLine(JsonSerializer.Serialize(snapshot?.LocalCursor));return;
+  }
   Reset();Record(new{type="event_msg",timestamp="2026-10-28T08:51:40Z",payload=new{type="token_count",rate_limits=new{limit_id="codex",primary=new{used_percent=12.0,window_minutes=300,resets_at=1793774145L},secondary=new{used_percent=42.0,window_minutes=10080,resets_at=1793774145L}}}});
   Check(feed.Snapshot!.weeklyUsage?.usedPercent==42,"weekly window is selected by duration, not primary position");
   Record(new{type="event_msg",timestamp="2026-10-28T08:52:40Z",payload=new{type="token_count",rate_limits=new{limit_id="codex",primary=new{used_percent=999.0,window_minutes=10080,resets_at=1793774145L},secondary=(object?)null}}});
@@ -43,7 +47,37 @@ internal static class Program {
   Record(new{type="response_item",payload=new{type="message",role="assistant",phase="commentary",content=new[]{new{type="output_text",text="I am still working"}}}});Check(Count==1,"assistant progress does not cancel the question");
   Record(new{type="response_item",payload=new{type="message",role="user",content=new[]{new{type="input_image",image_url="fixture"}}}});
   Check(Count==0,"accepted image-only user input also supersedes outstanding questions");
+  if(OperatingSystem.IsWindows())Cursor();
   Discovery();
+ }
+ static void Cursor(){
+  string file=Path.GetTempFileName();
+  try{
+   Reset();Question("one");Question("two");
+   string header=string.Join("\n",records.Take(2))+"\n";
+   // The first question straddles a buffer boundary and a second file append.
+   string first=header+new string(' ',65526-header.Length)+"\n";
+   File.WriteAllText(file,first+records[2][..23]);
+   var origin=new VerifiedRecordReader();
+   Check(origin.Read(file)!.LocalCursor==null,"incomplete async row cannot mint an input cursor");
+   File.AppendAllText(file,records[2][23..]+"\n"+records[3]+"\n");
+   var chat=origin.Read(file)!;
+   var cursor=chat.LocalCursor!;
+   Check(cursor.Position==first.Length&&!JsonSerializer.Serialize(chat).Contains("LocalCursor"),
+    "private queue cursor is byte-accurate and absent from desktop and phone history");
+   var worker=new VerifiedRecordReader(cursor);
+   Check(worker.Read(file)!.requests!.Select(q=>q.id).SequenceEqual(["one:0","two:0"]),"local request worker replays the entire pending queue");
+   User("> Question one\n\nOne");
+   File.AppendAllText(file,records[^1]+"\n");
+   Check(worker.Read(file)!.requests is [{id:"two:0"}]&&new VerifiedRecordReader(origin.Read(file)!.LocalCursor).Read(file)!.requests is [{id:"two:0"}],
+    "incremental and cold cursor reads agree when the first sibling is answered");
+   File.AppendAllText(file,"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn\"}}\n");
+   Check(worker.Read(file)!.requests!.Length==0,"turn completion retires a queued request before input");
+   File.WriteAllText(file,header);
+   bool blocked=false;
+   try{worker.Read(file);}catch(IOException){blocked=true;}
+   Check(blocked,"a truncated original cannot reuse a previous queue cursor");
+  }finally{File.Delete(file);}
  }
  static void Discovery(){
   var scope=Directory.CreateTempSubdirectory("TerminalLinkRecordIndex-");
