@@ -1,6 +1,6 @@
 # TerminalLink
 
-`main`에 PC 연결 프로그램 **0.9.83**, Android **0.9.73**, [Desktop **0.1.69**](desktop/README.md), [SSH 파일함 **0.1.3**](desktop/filebox/README.md)이 함께 있습니다.
+`main`에 PC 연결 프로그램 **0.9.83**, Android **0.9.73**, [Desktop **0.1.70**](desktop/README.md), [SSH 파일함 **0.1.3**](desktop/filebox/README.md)이 함께 있습니다.
 
 TerminalLink는 **Windows Terminal에서 진행 중인 작업을 PC와 Android에서 이어서 확인하고 입력하는 프로그램**입니다. PC에서 작업을 시작해 두고 휴대폰으로 상태를 확인하거나, PC의 대화 화면에서 같은 터미널 작업을 이어갈 수 있습니다.
 

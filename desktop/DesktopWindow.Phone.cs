@@ -20,7 +20,7 @@ public partial class DesktopWindow {
   PhoneVertical.ValueChanged+=(_,_)=>{if(phoneHost!=null&&!phoneScrollChanging){phoneHost.Vertical=PhoneVertical.Value;phoneHost.Fit();}};
   phoneHealth.Tick+=async(_,_)=>{
    if(PhoneShuttingDown||phoneAttaching)return;
-   if(phoneLease?.Healthy==true){phoneHost?.Fit();return;}
+   if(phoneLease?.Healthy==true){phoneHost?.RefreshPresentation();return;}
    // Adopt a connector that was started/replaced independently without navigating
    // away from the conversation or creating a second phone connection.
    await EnsurePhoneLink(false,false);
@@ -45,7 +45,7 @@ public partial class DesktopWindow {
   if(PhoneShuttingDown)return phoneWork;
   if(show)SetPhoneView(true);
   if(phoneAttaching)return phoneWork;
-  if(phoneLease?.Healthy==true){PhoneLinkStatus.Visibility=Visibility.Collapsed;phoneHost!.Visibility=Visibility.Visible;phoneHost.Fit();return Task.CompletedTask;}
+  if(phoneLease?.Healthy==true){phoneHost!.Visibility=Visibility.Visible;phoneHost.RefreshPresentation(show);return Task.CompletedTask;}
   phoneAttaching=true;
   return phoneWork=AttachPhoneLink(allowStart);
  }
@@ -69,7 +69,14 @@ public partial class DesktopWindow {
    if(PhoneShuttingDown)return;
    if(target==null){PhoneLinkRetry.Content=demo?"다시 확인":"연동 시작";PhoneStatus(demo?"미리보기에서는 실제 휴대폰 연결을 변경하지 않습니다.":"휴대폰 연동을 시작하면 이 화면에서 연결을 설정할 수 있어요.");return;}
    if(phoneHost==null){
-    phoneHost=new ConnectorHost();phoneHost.ExtentChanged+=(x,y,w,h)=>{
+    phoneHost=new ConnectorHost();
+    phoneHost.PresentationChanged+=state=>{
+     if(PhoneShuttingDown||!phoneView)return;
+     PhoneLinkStatus.Visibility=state==ConnectorPresentation.Visible?Visibility.Collapsed:Visibility.Visible;
+     if(state!=ConnectorPresentation.Visible)PhoneLinkMessage.Text=state==ConnectorPresentation.Checking?
+      "휴대폰 연동 화면을 열고 있어요.":"연동 화면을 표시하지 못했어요. 다시 확인을 눌러 주세요.";
+    };
+    phoneHost.ExtentChanged+=(x,y,w,h)=>{
      phoneScrollChanging=true;
      PhoneHorizontal.Maximum=x;PhoneVertical.Maximum=y;PhoneHorizontal.ViewportSize=w;PhoneVertical.ViewportSize=h;
      PhoneHorizontal.Value=phoneHost.Horizontal;PhoneVertical.Value=phoneHost.Vertical;
@@ -82,7 +89,7 @@ public partial class DesktopWindow {
    phoneLease=await ConnectorDockLease.Attach(target,phoneHost.Container);
    // The closing path owns the acquired lease even when it arrived after close was requested.
    if(PhoneShuttingDown)return;
-   phoneHost.Target=target;phoneHost.Fit();PhoneLinkStatus.Visibility=Visibility.Collapsed;PhoneLinkRetry.Content="다시 확인";phoneHealth.Start();
+   phoneHost.Target=target;PhoneLinkRetry.Content="다시 확인";phoneHost.Fit();phoneHealth.Start();
   }catch(Exception e){if(!PhoneShuttingDown){if(phoneHost!=null){phoneHost.Visibility=Visibility.Hidden;phoneHost.Target=null;}PhoneStatus(e.Message);}}
   finally{phoneAttaching=false;if(!PhoneShuttingDown)PhoneLinkRetry.IsEnabled=true;}
  }

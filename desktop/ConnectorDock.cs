@@ -30,6 +30,7 @@ internal static class ConnectorNative {
  [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(IntPtr h,int command);
  [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(IntPtr h);
  [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr h);
  [DllImport("user32.dll")] internal static extern IntPtr GetWindow(IntPtr h,uint command);
  [DllImport("user32.dll")] internal static extern IntPtr GetAncestor(IntPtr h,uint flags);
  [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr h);
@@ -90,7 +91,8 @@ internal static class ConnectorNative {
    // Keep the original top-level HWND independent. SetParent to another process
    // destroys the connector HWND if that process crashes (covered by our fixture).
    // Clip/position its client UI over the viewport instead, with no native owner.
-   Style(h,-16,state.Style&~(0x20000000L|0x1000000L));
+   // A minimized WinForms window needs a real restore, not a WS_MINIMIZE
+   // bit change. Leave it hidden until the user opens the phone page.
    Style(h,-20,(state.ExStyle|ToolWindow)&~AppWindow);
    SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x4037); // async, no activate, frame changed
   }catch{Restore(state);throw;}
@@ -103,16 +105,19 @@ internal static class ConnectorNative {
   if(!SetWindowPlacement(h,in placement))throw new IOException("연결 창의 위치를 복구하지 못했습니다.");
   SetWindowPos(h,IntPtr.Zero,0,0,0,0,0x4037);RemoveProp(h,Marker);
  }
- internal static void Clip(IntPtr h,int left,int top,int width,int height){
+ internal static bool Clip(IntPtr h,int left,int top,int width,int height){
   var region=CreateRectRgn(left,top,left+Math.Max(1,width),top+Math.Max(1,height));
-  if(SetWindowRgn(h,region,true)==0)DeleteObject(region); // Windows owns a successful region.
+  if(region==IntPtr.Zero)return false;
+  if(SetWindowRgn(h,region,true)!=0)return true; // Windows owns a successful region.
+  DeleteObject(region);return false;
  }
 }
 
 internal sealed class ConnectorDockLease {
  readonly Process guard;readonly ConnectorDockState state;bool detached;Task? detaching;
  internal ConnectorWindow Target=>state.Target;
- internal bool Healthy=>!detached&&!guard.HasExited&&ConnectorNative.Same(Target);
+ internal bool Healthy=>!detached&&!guard.HasExited&&ConnectorNative.Same(Target)&&
+  ConnectorNative.GetProp(new(Target.Handle),ConnectorNative.Marker)==new IntPtr(state.Owner);
  static string Journal=>Path.Combine(DesktopPaths.Root,"connector-window.json");
  ConnectorDockLease(Process guard,ConnectorDockState state){this.guard=guard;this.state=state;}
  internal static void RecoverAbandoned(){
@@ -162,13 +167,40 @@ internal static class ConnectorGuard {
  }
 }
 
+internal enum ConnectorPresentation { Checking, Visible, Unavailable }
 internal sealed class ConnectorHost : System.Windows.Controls.Border,IDisposable {
  internal IntPtr Container=>owner==null?IntPtr.Zero:new WindowInteropHelper(owner).Handle;
- internal ConnectorWindow? Target;
+ ConnectorWindow? target;
+ internal ConnectorWindow? Target {get=>target;set{if(target!=value){ResetPresentation();target=value;}}}
+ internal event Action<ConnectorPresentation>? PresentationChanged;
+ readonly DispatcherTimer verify=new(){Interval=TimeSpan.FromMilliseconds(65)};
+ int checks;
+ ConnectorPresentation? presentation;
+ void ResetPresentation(){verify.Stop();checks=0;last="";presentation=null;}
+ void Publish(ConnectorPresentation next){
+  if(presentation==next)return;
+  presentation=next;PresentationChanged?.Invoke(next);
+ }
+ void Pending(IntPtr h){
+  if(checks>=8){
+   // The overlay is a separate top-level window. Get it out of the way
+   // before exposing the WPF retry button, even after a failed move.
+   verify.Stop();last="";ConnectorNative.ShowWindowAsync(h,0);
+   Publish(ConnectorPresentation.Unavailable);return;
+  }
+  if(presentation!=ConnectorPresentation.Unavailable)Publish(ConnectorPresentation.Checking);
+  verify.Start();
+ }
+ internal void RefreshPresentation(bool userRetry=false){
+  if(userRetry)ResetPresentation();
+  else if(presentation==ConnectorPresentation.Unavailable)checks=0;
+  Fit();
+ }
  internal double Horizontal,Vertical;
  internal event Action<double,double,double,double>? ExtentChanged;
  Window? owner;IntPtr hook;readonly ConnectorNative.WinEvent foreground;bool queued,disposed;string last="";
  internal ConnectorHost(){
+  verify.Tick+=(_,_)=>{verify.Stop();checks++;Fit();};
   foreground=(_,_,_,_,_,_,_)=>QueueFit();
   Loaded+=(_,_)=>{
    if(owner!=null)return;owner=Window.GetWindow(this);if(owner==null)return;
@@ -188,7 +220,9 @@ internal sealed class ConnectorHost : System.Windows.Controls.Border,IDisposable
   if(disposed||Target==null||owner==null||Container==IntPtr.Zero||!ConnectorNative.Same(Target))return;
   var h=new IntPtr(Target.Handle);
   if(ConnectorNative.GetProp(h,ConnectorNative.Marker)!=new IntPtr(Environment.ProcessId))return;
-  if(!IsVisible||!owner.IsVisible||owner.WindowState==WindowState.Minimized){ConnectorNative.ShowWindowAsync(h,0);last="";return;}
+  if(!IsVisible||!owner.IsVisible||owner.WindowState==WindowState.Minimized){ResetPresentation();ConnectorNative.ShowWindowAsync(h,0);return;}
+  if(presentation==ConnectorPresentation.Unavailable&&checks>=8)return;
+  if(ActualWidth<1||ActualHeight<1){Pending(h);return;}
   double scale=System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX;
   // Crop only the connector's own caption and resize edges. Its real Body and all
   // controls/dialog handlers remain in the original connector process.
@@ -200,16 +234,25 @@ internal sealed class ConnectorHost : System.Windows.Controls.Border,IDisposable
   int x=(int)Math.Round(origin.X)-left,y=(int)Math.Round(origin.Y)-top,w=(int)Math.Ceiling(width*scale),t=(int)Math.Ceiling(height*scale);
   left+=(int)Math.Round(Horizontal*scale);top+=(int)Math.Round(Vertical*scale);x-=(int)Math.Round(Horizontal*scale);y-=(int)Math.Round(Vertical*scale);
   string geometry=$"{x},{y},{w},{t},{ActualWidth},{ActualHeight},{left},{top}";
-  if(geometry!=last||reorder){
+  // The guard can be healthy while the separate window is still a 160x28
+  // minimized icon. Verify actual presentation even on a geometry cache hit.
+  bool restore=Native.IsIconic(h)||ConnectorNative.IsZoomed(h);
+  bool positioned=!restore&&ConnectorNative.IsWindowVisible(h)&&Native.GetWindowRect(h,out var bounds)&&
+   Math.Abs(bounds.Left-x)<=2&&Math.Abs(bounds.Top-y)<=2&&bounds.Width>=w-2&&bounds.Height>=t-2;
+  if(geometry!=last||reorder||!positioned){
    var foreground=ConnectorNative.GetForegroundWindow();bool ownDialog=ConnectorNative.GetAncestor(foreground,3)==h;
    var above=ConnectorNative.GetWindow(Container,3);bool keepOrder=above==h||ownDialog;
-   ConnectorNative.Clip(h,left,top,(int)Math.Round(ActualWidth*scale),(int)Math.Round(ActualHeight*scale));
-   ConnectorNative.SetWindowPos(h,keepOrder?IntPtr.Zero:above,x,y,w,t,(uint)(0x4050|(keepOrder?4:0)));last=geometry;
+   if(!ConnectorNative.Clip(h,left,top,(int)Math.Round(ActualWidth*scale),(int)Math.Round(ActualHeight*scale))){last="";Pending(h);return;}
+   if(restore)ConnectorNative.ShowWindowAsync(h,4); // SW_SHOWNOACTIVATE restores without taking focus.
+   if(!ConnectorNative.SetWindowPos(h,keepOrder?IntPtr.Zero:above,x,y,w,t,(uint)(0x4050|(keepOrder?4:0)))){last="";Pending(h);return;}
+   last=geometry;
   }
+  if(positioned){verify.Stop();checks=0;Publish(ConnectorPresentation.Visible);}
+  else Pending(h); // cross-process position and restore are asynchronous
   ExtentChanged?.Invoke(maxX,maxY,ActualWidth,ActualHeight);
  }
  public void Dispose(){
-  if(disposed)return;disposed=true;if(hook!=IntPtr.Zero)ConnectorNative.UnhookWinEvent(hook);
+  if(disposed)return;disposed=true;ResetPresentation();if(hook!=IntPtr.Zero)ConnectorNative.UnhookWinEvent(hook);
   if(owner!=null){owner.LocationChanged-=Changed;owner.SizeChanged-=Sized;owner.StateChanged-=Changed;owner.IsVisibleChanged-=VisibilityChanged;}
  }
 }

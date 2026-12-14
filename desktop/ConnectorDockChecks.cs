@@ -25,6 +25,15 @@ internal static class ConnectorDockChecks {
    _=Task.Run(()=>{string? line;while((line=input.ReadLine())!=null){string command=line;form.BeginInvoke(()=>{
     if(command=="close"){dialog?.Close();form.Close();}
     if(command=="probe")output.WriteLine(field.Text);
+    if(command=="body"){
+     // External ShowWindow does not update Control.Visible reliably. Inspect
+     // the native field and where it was laid out inside the connector.
+     bool inside=field.IsHandleCreated&&ConnectorNative.IsWindowVisible(field.Handle)&&
+      Native.GetWindowRect(field.Handle,out var child)&&Native.GetWindowRect(form.Handle,out var parent)&&
+      child.Width>0&&child.Height>0&&child.Left>=parent.Left&&child.Right<=parent.Right&&
+      child.Top>=parent.Top&&child.Bottom<=parent.Bottom;
+     output.WriteLine($"{form.WindowState}:{inside}");
+    }
     if(command=="dialog"){
      dialog=new FixtureForm{Text="Isolated pairing fixture",Width=320,Height=200,ShowInTaskbar=false,StartPosition=Forms.FormStartPosition.CenterParent};
      dialog.Shown+=(_,_)=>output.WriteLine("modal:"+dialog.Handle.ToInt64());dialog.ShowDialog(form);dialog.Dispose();dialog=null;output.WriteLine("modal closed");
@@ -107,6 +116,52 @@ public partial class DesktopWindow {
    check(ConnectorNative.Same(fixture.target)&&ConnectorNative.GetParent(new(fixture.target.Handle))==IntPtr.Zero&&ConnectorNative.GetStyle(new(fixture.target.Handle),-16).ToInt64()==original.Style,"normal detach restores connector window and styles without terminating it");
    await fixture.process.StandardInput.WriteLineAsync("probe");await fixture.process.StandardInput.FlushAsync();
    check(await fixture.process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3))=="fixture draft","connector input state survives docking and restoration");
+   var handle=new IntPtr(fixture.target.Handle);
+   async Task<string?> Command(string command){
+    await fixture.process.StandardInput.WriteLineAsync(command);await fixture.process.StandardInput.FlushAsync();
+    return await fixture.process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+   }
+   async Task CheckBody(string action){
+    bool Rendered()=>ConnectorNative.IsWindowVisible(handle)&&!Native.IsIconic(handle)&&
+     Native.GetWindowRect(handle,out var bounds)&&bounds.Width>500&&bounds.Height>400&&PhoneLinkStatus.Visibility==Visibility.Collapsed;
+    for(int i=0;i<40&&!Rendered();i++)await Task.Delay(25);
+    Native.GetWindowRect(handle,out var rect);
+    string? content=null;
+    for(int i=0;i<12;i++){
+     content=await Command("body");
+     if(content=="Normal:True")break;
+     await Task.Delay(25);
+    }
+    check(Rendered()&&content=="Normal:True",
+     $"{action} shows the native connector input ({rect.Width}x{rect.Height}, {content})");
+   }
+   await Task.Delay(100);
+   ConnectorNative.ShowWindowAsync(handle,7); // SW_SHOWMINNOACTIVE
+   for(int i=0;i<40&&!Native.IsIconic(handle);i++)await Task.Delay(25);
+   check(Native.IsIconic(handle),"simulate a connector minimized at logon");
+   await EnsurePhoneLink(false,false);await Task.Delay(100);
+   check(!ConnectorNative.IsWindowVisible(handle),"adopting a minimized connector keeps it hidden on the conversation page");
+   await ShowPhoneLink();await CheckBody("opening from minimized startup");
+   ConnectorNative.ShowWindowAsync(handle,0);
+   for(int i=0;i<40&&ConnectorNative.IsWindowVisible(handle);i++)await Task.Delay(25);
+   check(!ConnectorNative.IsWindowVisible(handle),"simulate a hidden connector with unchanged pane geometry");
+   phoneHost!.Fit();await CheckBody("recovery without resizing the desktop");
+   SetPhoneView(false);await Task.Delay(150);
+   check(!ConnectorNative.IsWindowVisible(handle),"pending display checks do not reshow the connector in chat");
+   await ShowPhoneLink();await CheckBody("reopening after recovery");
+   phoneHealth.Stop(); // require the retry button to recover without the 2s health tick
+   phoneHost.Width=0;UpdateLayout();
+   for(int i=0;i<60&&ConnectorNative.IsWindowVisible(handle);i++)await Task.Delay(25);
+   check(!ConnectorNative.IsWindowVisible(handle)&&PhoneLinkStatus.IsVisible&&PhoneLinkRetry.IsEnabled,
+    "an unavailable viewport hides the overlay and leaves retry accessible");
+   phoneHost.Width=double.NaN;UpdateLayout();
+   PhoneLinkRetry.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+   await CheckBody("retry after failed placement");
+   await ClosePhoneLink();SetPhoneView(false);
+   await Task.Delay(100);
+   check(Native.IsIconic(handle),"detach restores the original minimized placement");
+   ConnectorNative.ShowWindowAsync(handle,4);
+   for(int i=0;i<40&&Native.IsIconic(handle);i++)await Task.Delay(25);
    await EnsurePhoneLink(false,false);await ClosePhoneLink(true);await Task.Delay(100);
    check(ConnectorNative.Same(fixture.target)&&!ConnectorNative.IsWindowVisible(new(fixture.target.Handle))&&ConnectorNative.GetProp(new(fixture.target.Handle),ConnectorNative.Marker)==IntPtr.Zero,"normal app exit releases the dock but leaves the connector alive and hidden");
    await EnsurePhoneLink(false,false);await ShowPhoneLink();await Task.Delay(100);
