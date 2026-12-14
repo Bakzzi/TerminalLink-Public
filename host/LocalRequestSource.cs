@@ -12,16 +12,26 @@ internal static partial class LocalDaemonFeed {
   if(identity.Length==0)return null;
   if(!chat.readOnly)return new(cursor,identity,"");
   lock(gate){
-   if(!bindings.TryGetValue(identity,out var linked)||linked!=thread||catalog.daemon.Length==0||
-      catalog.candidates.Count(c=>c.conversation.id==thread)!=1||
-      !catalog.candidates.Any(c=>c.conversation.id==thread&&c.path==cursor.Path)||
-      !Compatible(frame,chat))return null;
-   // The TUI shows words, not IDs. Refuse identical questions on a different live thread.
-   string title=Normal(chat.requests.First(q=>q.id==item).title);
-   if(catalog.candidates.Any(c=>c.conversation.id!=thread&&c.conversation.requests?.Any(q=>Normal(q.title)==title)==true))
-    throw new IOException("같은 질문이 여러 개입니다. 터미널에서 선택하세요.");
-   return new(cursor,identity,catalog.daemon);
+   return BoundRequest(frame,chat,item,identity,catalog,bindings.GetValueOrDefault(identity),Saved);
   }
+ }
+ internal static RequestStart? BoundRequest(ConsoleFrame frame,Conversation chat,string item,string identity,
+     Catalog snapshot,string? linked,LocalBindingStore saved){
+  if(identity.Length==0||snapshot.daemon.Length==0||chat.LocalCursor is not {} cursor||
+     cursor.Thread!=chat.id||chat.requests?.FirstOrDefault(q=>q.id==item) is not {} question||
+     snapshot.candidates.Count(c=>c.conversation.id==chat.id)!=1||
+     !snapshot.candidates.Any(c=>c.conversation.id==chat.id&&c.path==cursor.Path)||
+     !Compatible(frame,chat))return null;
+  // Read can restore a verified chat without populating bindings when the
+  // catalog is partial or the selected device supplied only a compact frame.
+  // Check the same protected link against this exact record, never another
+  // thread, and never override a conflicting live binding.
+  if((linked??saved.Restore(identity,snapshot.daemon,[chat])?.id)!=chat.id)return null;
+  // The TUI shows words, not IDs. Refuse identical questions on a different live thread.
+  string title=Normal(question.title);
+  if(snapshot.candidates.Any(c=>c.conversation.id!=chat.id&&c.conversation.requests?.Any(q=>Normal(q.title)==title)==true))
+   throw new IOException("같은 질문이 여러 개입니다. 터미널에서 선택하세요.");
+  return new(cursor,identity,snapshot.daemon);
  }
  internal sealed class RequestSource(RequestStart start,string thread){
   readonly VerifiedRecordReader reader=new(start.Cursor);
@@ -48,7 +58,7 @@ internal static partial class LocalDaemonFeed {
    for(int attempt=0;;attempt++){
     if(CodexFeed.Owners(path).Contains(owner)&&(start.Daemon.Length==0||
        CodexFeed.Owners(Path.Combine(home,"thread-writer-locks",thread+".lock")).Contains(owner)))break;
-    if(attempt>=4)throw new IOException("알림의 대화 기록을 확인하지 못했습니다. 앱에서 다시 연결하세요.");
+    if(attempt>=4)throw new IOException("이 대화의 기록을 작성 중인 Codex를 확인하지 못했습니다. 답변은 유지됩니다.");
     Thread.Sleep(100);RequireFrame(read());
    }
    var chat=reader.Read(path);

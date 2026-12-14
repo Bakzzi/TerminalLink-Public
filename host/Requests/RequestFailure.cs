@@ -8,6 +8,8 @@ internal static class RequestFailure {
   ("remote-source","원격 요청의 대화가 변경되었습니다."),
   ("remote-record","원격 알림의 원본이 바뀌었습니다."),
   ("record-unavailable","알림의 대화 기록을 확인하지 못했습니다. 앱에서 다시 연결하세요."),
+  ("request-binding-unavailable","이 질문과 터미널의 연결을 확인하지 못했습니다. 답변은 유지됩니다."),
+  ("request-owner-unavailable","이 대화의 기록을 작성 중인 Codex를 확인하지 못했습니다. 답변은 유지됩니다."),
   ("ambiguous-request","같은 질문이 여러 개입니다. 터미널에서 선택하세요."),
   ("request-closed","이미 끝난 요청입니다."),
   ("prompt-unavailable","요청이 이미 끝났거나 화면이 바뀌었습니다. 앱에서 확인하세요."),

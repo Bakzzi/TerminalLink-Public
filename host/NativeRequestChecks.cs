@@ -50,6 +50,7 @@ internal static class NativeRequestChecks {
   check(result.Str("delivery")=="Rejected"&&Requests.RequestFailure.Code(result.Str("message"))=="remote-timeout"&&entered==0,"timeout before dispatch is a precise retryable rejection, never a sent result");
   string scope=Path.Combine(Path.GetTempPath(),"TerminalLink-request-status-"+Guid.NewGuid().ToString("N"));
   try{
+   RestoredLink(scope,check);
    string nonce=Guid.NewGuid().ToString("D"),legacy=Guid.NewGuid().ToString("D");
    var key=new Requests.RequestKey("closed-fixture","fixture-thread","fixture-turn","fixture-call:0");
    using(var j=new Requests.ProtectedRequestJournal(scope)){
@@ -85,6 +86,41 @@ internal static class NativeRequestChecks {
   }finally{if(Directory.Exists(scope))Directory.Delete(scope,true);}
   LateOriginal(record,chat,q,check);
   Redraw(check);
+ }
+ static void RestoredLink(string scope,Action<bool,string> check){
+  var identity="console:1/cli:2";
+  const string daemon="writer:3";
+  string thread=Guid.NewGuid().ToString("D");
+  var question=new QueuedQuestion("call:0","직접 답변을 입력하세요.",["예","아니오"],"turn");
+  var cursor=new VerifiedRecordReader.RequestCursor("fixture",thread,100,"turn",default);
+  var chat=new Conversation(thread,[new("user","","시작",1)],false,[question],readOnly:true){LocalCursor=cursor};
+  var partial=new LocalDaemonFeed.Catalog(daemon,[new(cursor.Path,chat)],false);
+  var frame=new ConsoleFrame("fixture","› Ask Codex to do anything\n? for shortcuts",80,25,2,0,[],complete:false);
+  var directory=Path.Combine(scope,"links");
+  new LocalBindingStore(directory).Remember(identity,daemon,chat);
+  // New instance, no process cache. Only a protected, exact prior link can restore the request.
+  var restored=new LocalBindingStore(directory);
+  LocalDaemonFeed.RequestStart? Start(ConsoleFrame f,Conversation c,LocalDaemonFeed.Catalog snapshot,string? linked=null)=>
+   LocalDaemonFeed.BoundRequest(f,c,question.id,identity,snapshot,linked,restored);
+  foreach(bool available in new[]{false,true})foreach(bool complete in new[]{false,true}){
+   var start=Start(frame with{complete=complete},chat,partial with{available=available});
+   check(start==new LocalDaemonFeed.RequestStart(cursor,identity,daemon),
+    $"restart restores original request with catalog complete={available} and console complete={complete}");
+  }
+  check(Start(frame,chat,partial,"another")==null&&Start(frame,chat,partial with{daemon="new"})==null&&
+   Start(frame,chat with{messages=[new("user","","changed",1)]},partial)==null&&
+   Start(frame,chat with{requests=[]},partial)==null&&Start(frame,chat,partial with{candidates=[]})==null&&
+   Start(frame,chat,partial with{candidates=[..partial.candidates,..partial.candidates]})==null&&
+   Start(frame,chat with{LocalCursor=cursor with{Path="different"}},partial)==null&&
+   Start(frame with{text="› Another chat with a different question\n• Its final answer"},chat,partial)==null,
+   "restored request rejects conflicting live identity, changed daemon, history, item, ownership, path and incompatible screen");
+  var other=new LocalDaemonFeed.Candidate("other",chat with{id="other"});
+  bool rejected=false;
+  try{Start(frame,chat,partial with{candidates=[..partial.candidates,other]});}
+  catch(IOException ex){rejected=Requests.RequestFailure.Code(ex.Message)=="ambiguous-request";}
+  check(rejected,"restoring a cold request does not waive duplicate question protection");
+  restored.Forget(identity);
+  check(Start(frame,chat,partial)==null,"loss of a protected link never creates a new request binding from a partial catalog");
  }
  static void Redraw(Action<bool,string> check){
   var q=new QueuedQuestion("second:0","두 번째 질문",["하나","둘"],"turn");

@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- PC distribution installs the EXE only; include WPF native imaging libraries in every single-file publish. -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <Version>0.9.84</Version><AssemblyVersion>0.9.84.0</AssemblyVersion><FileVersion>0.9.84.0</FileVersion><AssemblyName>TerminalLink-PC</AssemblyName><ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.9.85</Version><AssemblyVersion>0.9.85.0</AssemblyVersion><FileVersion>0.9.85.0</FileVersion><AssemblyName>TerminalLink-PC</AssemblyName><ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup><Using Include="System.IO" /></ItemGroup>
   <ItemGroup><PackageReference Include="SSH.NET" Version="2026.0.0" /><PackageReference Include="QRCoder" Version="1.6.0" /></ItemGroup>

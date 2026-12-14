@@ -163,7 +163,7 @@ internal sealed class NativeRequestService : IDisposable {
                     resumeRequest=(object?)LocalDaemonFeed.ForRequest(frame,chat,thread,q.Id)
                         ?? RemoteCodexFeed.ForRequest(frame,chat,thread,q.Id);
                     if(resumeRequest!=null||observed?.LocalCursor==null)break;
-                    if(Environment.TickCount64>=until)throw new IOException("알림의 대화 기록을 확인하지 못했습니다. 앱에서 다시 연결하세요.");
+                    if(Environment.TickCount64>=until)throw new IOException("이 질문과 터미널의 연결을 확인하지 못했습니다. 답변은 유지됩니다.");
                     await Task.Delay(100,cancellation);
                 }
                 packet=JsonSerializer.SerializeToElement(new { op = "notificationInput", request = command.SubmissionId, kind = "request", resumeRequest, thread, requestTurn, requestKey = q.Id, question = q.Title, choices, followup = true, questionKind = true, choice, text = choice < 0 ? answer : "", confirmReceipt = true });
