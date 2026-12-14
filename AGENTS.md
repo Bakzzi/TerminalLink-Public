@@ -15,3 +15,8 @@
 - For an authorized release, after scoped validation and commit/push, publish Windows updates with `tools/publish-pc-update.ps1` and Android with `tools/publish-android-update.ps1`. Automatic-update-capable clients apply only when idle. Follow `docs/AUTOMATIC-UPDATES.md`; bootstrap installs use the existing normal-close procedure and preserve terminal sessions.
 - New dependencies must have pinned versions, source provenance and license notices. Generated output stays under ignored build/dist/signing directories.
 
+## Unified stable and development branches
+
+- `main` contains the PC connector, Android app, Desktop and SSH file box. Develop multi-PC and screen sharing on `feature/multi-pc`. Keep the pre-integration branches as historical references. Do not automatically release or replace any running product when integrating or testing.
+- Read `desktop/AGENTS.md` and `desktop/README.md` before Desktop work. Keep new Desktop code, tools and tests under `desktop/`. Preserve its distinct executable, output directory and application data namespace. Do not reuse the installed connector's identity, modify paired devices, stop its process or publish a mobile update as part of Desktop work.
+- Run `python desktop/check-boundary.py` before builds and commits. It checks Desktop dependencies against `desktop/connector/source.json`. Review shared changes in both products before updating pins. Never resolve divergence by overwriting the phone connector with an older Desktop implementation.

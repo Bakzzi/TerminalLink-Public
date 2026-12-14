@@ -1,10 +1,12 @@
 # TerminalLink
 
-이 브랜치에는 PC 연결 프로그램 **0.9.83**과 Android 앱 **0.9.73**의 공개 소스가 있습니다. [Desktop 0.1.69](https://github.com/Bakzzi/TerminalLink-Public/tree/feature/desktop-app/desktop)는 별도 브랜치에서 빌드할 수 있습니다.
+`main`에 PC 연결 프로그램 **0.9.83**, Android **0.9.73**, [Desktop **0.1.69**](desktop/README.md), [SSH 파일함 **0.1.3**](desktop/filebox/README.md)이 함께 있습니다.
 
 TerminalLink는 **Windows Terminal에서 진행 중인 작업을 PC와 Android에서 이어서 확인하고 입력하는 프로그램**입니다. PC에서 작업을 시작해 두고 휴대폰으로 상태를 확인하거나, PC의 대화 화면에서 같은 터미널 작업을 이어갈 수 있습니다.
 
 TerminalLink가 AI를 실행하거나 대신 제공하는 것은 아닙니다. Windows Terminal 안에서 직접 실행한 Codex 등 기존 프로그램에 연결합니다. Codex 대화 원본을 식별할 수 있으면 질문과 답변을 대화 형태로 보여 줍니다.
+
+등록된 SSH 원격 계정에서도 휴대폰으로 올린 파일을 보거나 결과물을 보낼 수 있습니다. 사용하려면 [양방향 파일함 설정](desktop/filebox/README.md)을 확인하세요.
 
 ## 무엇을 할 수 있나요?
 
@@ -26,7 +28,7 @@ TerminalLink가 AI를 실행하거나 대신 제공하는 것은 아닙니다. W
 
 1. **PC 연결 프로그램:** Windows Terminal과 휴대폰을 연결합니다.
 2. **Android 앱:** 휴대폰에서 대화, 터미널, 요청과 파일함을 사용합니다.
-3. **Desktop 앱:** PC에서 대화와 터미널을 볼 때 사용하는 선택 프로그램입니다. 소스는 별도 [`feature/desktop-app` 브랜치](https://github.com/Bakzzi/TerminalLink-Public/tree/feature/desktop-app/desktop)에 있습니다.
+3. **Desktop 앱:** PC에서 대화와 터미널을 볼 때 사용하는 선택 프로그램입니다. [Desktop 안내](desktop/README.md)에서 빌드 방법을 확인할 수 있습니다.
 
 PC가 켜져 있고 휴대폰에서 PC에 접근할 수 있어야 합니다. 지원되는 환경에서 SSH로 접속한 원격 Codex 기록도 사용할 수 있지만 [별도의 읽기 연결 설정](docs/SSH.md)이 필요할 수 있습니다. iOS 앱은 아직 없습니다.
 
@@ -45,7 +47,7 @@ cd TerminalLink-Public
 2. Windows Terminal에서 사용할 PowerShell 또는 SSH 작업과 Codex를 실행합니다.
 3. PC 연결 프로그램을 실행하고 공유할 Windows Terminal 창을 선택해 연결 대기를 시작합니다.
 4. 휴대폰에 APK를 설치하고 연결 설정에서 PC가 표시한 QR 코드를 읽은 뒤 PC에서 등록을 승인합니다.
-5. 휴대폰에서 탭을 선택해 사용합니다. PC Desktop을 쓸 경우 별도 브랜치의 [Desktop 빌드 안내](https://github.com/Bakzzi/TerminalLink-Public/tree/feature/desktop-app/desktop)를 참고하세요.
+5. 휴대폰에서 탭을 선택해 사용합니다. PC Desktop을 쓸 경우 [Desktop 빌드 안내](desktop/README.md)를 참고하세요.
 
 같은 네트워크 밖에서는 PC에 도달할 수 있는 네트워크 경로가 필요합니다. 자세한 내용은 [연결 안내](docs/SETUP.md)를 확인하세요. 기본 빌드는 백그라운드 연결을 유지하며, 저전력 푸시 알림은 [사용자 자신의 Firebase 설정](docs/FIREBASE.md)이 필요합니다.
 
@@ -57,6 +59,6 @@ cd TerminalLink-Public
 
 ## 소스와 라이선스
 
-PC 연결 프로그램과 Android 소스는 이 브랜치에 있고, Desktop 소스는 위의 별도 브랜치에 있습니다. 이 프로젝트는 OpenAI의 공식 제품이 아닙니다. 소스는 [MIT 라이선스](LICENSE)로 제공하며, 외부 구성 요소의 라이선스는 [안내](THIRD_PARTY_NOTICES.md)를 따릅니다.
+안정판은 `main`에서 함께 관리합니다. 다중 PC와 화면 공유 개발은 `feature/multi-pc`에서 진행합니다. 이 프로젝트는 OpenAI의 공식 제품이 아닙니다. 소스는 [MIT 라이선스](LICENSE)로 제공하며, 외부 구성 요소의 라이선스는 [안내](THIRD_PARTY_NOTICES.md)를 따릅니다.
 
 과거 릴리스 식별 기록의 소스 커밋은 비공개 개발 저장소의 기록을 가리킵니다. 이 공개용 저장소는 현재 소스에서 새로 시작했으므로 해당 커밋은 여기에 포함되지 않습니다.

@@ -8,6 +8,7 @@
 !/SECURITY.md
 !/THIRD_PARTY_NOTICES.md
 !/host/
+!/desktop/
 !/android/
 !/tools/
 !/tests/
@@ -211,5 +212,6 @@
 
 # Private optional integration is excluded from the public source.
 /host/Portfolio*.cs
+/desktop/**/Portfolio*.cs
 /android/src/com/terminallink/remote/Portfolio*.java
 /tools/test-portfolio-link.ps1

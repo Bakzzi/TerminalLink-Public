@@ -31,10 +31,16 @@ jobs:
           python-version: '3.12'
       - name: Private material scan
         run: python tools/check-publication.py --history
+      - name: Check Desktop source dependencies
+        run: python desktop/check-boundary.py
       - name: Isolated PC and Java regression checks
         run: ./tools/test.ps1
       - name: Production PC build
         run: ./tools/build-pc.ps1
+      - name: Build Desktop
+        run: ./desktop/build.ps1
+      - name: Build and check the SSH file box without connecting
+        run: ./desktop/filebox/build.ps1
       - name: Android SDK components
         run: |
           if (!$env:ANDROID_HOME) { $env:ANDROID_HOME=$env:ANDROID_SDK_ROOT }

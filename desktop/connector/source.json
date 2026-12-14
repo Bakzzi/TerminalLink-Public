@@ -1,0 +1,167 @@
+{
+    "connectorCommit":  "f9329eff47f61c40967be0cdbb6ebadf4670da77",
+    "files":  [
+                  {
+                      "source": "host/AutomaticUpdates.cs",
+                      "path": "desktop/AutomaticUpdates.cs",
+                      "sha256": "cab036da093e9e3a21283b6f172edd09e4387f2e1a12eca30b4051303abc1581",
+                      "sourceCommit": "fde026911ce40fcad669a8fac15a3f956a9d0b26",
+                      "upstreamSha256": "cf294f5fb4174bd4699d70f13976edd4e4d366ee9eb38115baffd9e01debc1ff",
+                      "desktopPatch": "Desktop waits for the actual asynchronous close decision. A cancelled attempt exits and can retry without spawning a duplicate worker."
+                  },
+                  {
+                      "source": "host/AnswerReadStore.cs",
+                      "path": "desktop/connector/AnswerReadStore.cs",
+                      "sha256": "976a9e8eab1473ee836c8cd3e668f62227e007adf23457623955abaf6dd7efd6",
+                      "sourceCommit": "788da7f1a5c16e35facf3e5b9931ad263eb1696f"
+                  },
+                  {
+                      "source":  "host/RemoteCodexFeed.cs",
+                      "path":  "desktop/connector/RemoteCodexFeed.cs",
+                      "sha256":  "d566985d0b26df67136b5e5eff7bcabf4d53aeafef28c9774931576282b371e7",
+                      "sourceCommit":  "a18b93bdd1720bbad3a7aec4a7fcc577bcdb28f7",
+                      "upstreamSha256": "0f6fc27710bcc142ab480ae9da7ff201c7532221188959bb665b3bdfb3a0f714",
+                      "desktopPatch": "Project available model controls, effort and quota identity from the confirmed SSH session only."
+                  },
+                  {
+                      "source":  "tests/release-fixtures/remote-record/remote_record_test.py",
+                      "path":  "desktop/tests/remote-record/remote_record_test.py",
+                      "sha256":  "93d852e411092e7f98c46e64cb15892f8d34a91a54b54f9f8b4f16ee39a30ab5",
+                      "sourceCommit":  "a18b93bdd1720bbad3a7aec4a7fcc577bcdb28f7"
+                  },
+                  {
+                      "path":  "desktop/connector/CodexFeed.cs",
+                      "sha256":  "a0cbcf20eb3b056f61c6c0f3db55127210478ffe21870d924e3c4250dac109ed",
+                      "upstreamSha256": "07f431d80c8d4f9a39b54234b16021cd6e7028273907d15b1a48cc6d29516d86",
+                      "source":  "host/CodexFeed.cs",
+                      "sourceCommit":  "3bb571435c3ec386b7c00ad0124450397f8c90c3",
+                      "desktopPatch": "Desktop-only parser generations identify the verified append-only message suffix and reuse unchanged message arrays. Keep per-turn model and effort and both usage windows. Recheck direct attachment ownership. Avoid materializing large ordinal-prefixed tool entries and reuse cleared I/O buffers."
+                  },
+                  {
+                      "source": "host/RemoteImages.cs",
+                      "path": "desktop/connector/RemoteImages.cs",
+                      "sha256": "0b069989548db5e93fc09fa11bf026dcc69508df49e22ea654b8bb7fbd6c8eab",
+                      "sourceCommit": "27d13887310e890797777086575fcd0a504b6cb7",
+                      "upstreamSha256": "4ed3faa05d6469ac75d401189aa96a9652680fa95dcd14820b66158826ed7f2d",
+                      "desktopPatch": "Wait for the single attachment Enter to drain and report input only."
+                  },
+                  {
+                      "source": "host/ImageInput.cs",
+                      "path": "desktop/connector/ImageInput.cs",
+                      "sha256": "dce1f10d50ba7dece528e1cb88626259c3719a8b9c27edaa1792a65262c5fe0d",
+                      "sourceCommit": "27d13887310e890797777086575fcd0a504b6cb7",
+                      "upstreamSha256": "72cc202a317b0c1f6d585dc13de93beec0c778907a76d5095c04c721f60a92df",
+                      "desktopPatch": "Verify the selected attachment route and its live owner before writing. Separate terminal input from application acceptance for attachments."
+                  },
+                  {
+                      "source": "host/AttachmentTransferChecks.cs",
+                      "path": "desktop/connector/AttachmentTransferChecks.cs",
+                      "sha256": "93c9cd71c83cd32d9022db9920a2e428a74c09aa4db05cd8f757a883d3bd07af",
+                      "sourceCommit": "27d13887310e890797777086575fcd0a504b6cb7",
+                      "upstreamSha256": "34891a8da841e35c992ddf075ebbcabf4676287c2bd8d7607913fd342456a490",
+                      "desktopPatch": "Exercise direct and daemon attachment ownership and transient reads."
+                  },
+                  {
+                      "source":  "host/NativeComposer.cs",
+                      "path":  "desktop/connector/NativeComposer.cs",
+                      "sha256":  "21849a2f751667b42f39240d89e219ac0929a39501518a9608d4661c517c7264"
+                  },
+                  {
+                      "source":  "host/NativeComposerChecks.cs",
+                      "path":  "desktop/connector/NativeComposerChecks.cs",
+                      "sha256":  "d0f3b2d88f6241c9704ac217cef9e25724c0d3957cec86a9add2d5602145abe0"
+                  },
+                  {
+                      "source": "host/ConsoleBridge.cs",
+                      "path": "desktop/connector/ConsoleBridge.cs",
+                      "sha256": "361ce8e346260981b85cb138fcbde4f1d8cd8cc3d7a174f781b75b84bff82a61",
+                      "upstreamSha256": "51fa7bcec67f4116ab7b9b362e0c41abeb4db41556d1c128954f2da9f306fd33",
+                      "sourceCommit": "27d13887310e890797777086575fcd0a504b6cb7",
+                      "desktopPatch": "Retains SSH paste framing, exact console identity, bounded IPC and cross-process write ordering. Adapts native capture to activity and reports paste and Enter uncertainty separately. Route explicit slash controls through the existing ordered writer. Use framed paste for VT Codex and SSH. Check the live receiver and distinguish outstanding keys from console noise. Signal first-frame readiness or reader exit to the selected Desktop view. Timestamp frame acquisition to reject stale model labels after command completion."
+                  },
+                  {
+                      "source":  "host/OrderedNativeInput.cs",
+                      "path":  "desktop/connector/OrderedNativeInput.cs",
+                      "sha256":  "bf133556714bba3ae899833deccd652eb6550d8bc8921d3944bc945f87a8e50e",
+                      "sourceCommit":  "fde026911ce40fcad669a8fac15a3f956a9d0b26",
+                      "upstreamSha256": "859a644c65895335207c588da763a276cca6eb663cc4a81dd730adafb00c3c03",
+                      "desktopPatch": "Wait for key consumption and abort stalled submissions without repeating Enter."
+                  },
+                  {
+                      "source":  "host/LocalImageTarget.cs",
+                      "path":  "desktop/connector/LocalImageTarget.cs",
+                      "sha256":  "6794dc805f9beac822ec8116449189619ad986585d18a4ed5e1f52e7f18c5c43",
+                      "upstreamSha256": "f3515fc7a37d34557ce63cc62e69e9db41ad1024d5cf2812773c57e7b26b56c5",
+                      "desktopPatch": "Prepare the same attachment transaction through temporary read failures and verify ownership before delivery."
+                  },
+                  {
+                      "source": "host/SharedFiles.cs",
+                      "path": "desktop/connector/SharedFiles.cs",
+                      "sha256": "74d2b8d5135c644f780e262a1bce1af1c577904d9aba6826d6072df001b7a4b3",
+                      "sourceCommit": "fde026911ce40fcad669a8fac15a3f956a9d0b26",
+                      "upstreamSha256": "b41eaca3627722b93a3b0a124254c2a9d6149aa78214093910f05a16f6e3e50c",
+                      "desktopPatch": "The standalone FileBox bridge omits mobile upload transport and can publish an ID reserved in its durable request journal."
+                  },
+                  {
+                      "source": "host/NewTerminal.cs",
+                      "path": "desktop/connector/NewTerminal.cs",
+                      "sha256": "b5fde95761d3d0ccc26deee514821bcbce8b0858057129415a65535b179e0324",
+                      "sourceCommit": "27d13887310e890797777086575fcd0a504b6cb7",
+                      "upstreamSha256": "3b60db50aded4fb06a4152c9c40b21b0c03d95d3fa7b3341cb5ca8ae1e31e36f",
+                      "desktopPatch": "Verify the new UI Automation tab in the selected window and identify its exact shell before selecting it."
+                  },
+                  {
+                      "source": "host/Native.cs",
+                      "path": "desktop/connector/Native.cs",
+                      "sha256": "414a747c4e47eb37e3554e5d3cbdc7fecef7ccdf5c280a9b3f333ebb2bb239b7",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  },
+                  {
+                      "source": "host/TerminalWindows.cs",
+                      "path": "desktop/connector/TerminalWindows.cs",
+                      "sha256": "ceacd82cf9decb0b2ae311232aa3a2293b1c8c3efe58ce371f7503b9c6d1cf97",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  },
+                  {
+                      "source": "host/ConversationReader.cs",
+                      "path": "desktop/connector/ConversationReader.cs",
+                      "sha256": "b575e788dbbce48fabce6198f3b93f257f4c48832dd769d7ffbd9f0f2fe1500f",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  },
+                  {
+                      "source": "host/LocalDaemonFeed.cs",
+                      "path": "desktop/connector/LocalDaemonFeed.cs",
+                      "sha256": "22b23c3cd819a5280435af15c1c71bd170f5d0591f8dfe648c3185c2156a999a",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  },
+                  {
+                      "source": "host/NotificationInput.cs",
+                      "path": "desktop/connector/NotificationInput.cs",
+                      "sha256": "427d00d2956a9d18932cc4502b5e5fec9a3f3dc751e154b7caa5374ab379d316",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  },
+                  {
+                      "source": "host/NotificationTarget.cs",
+                      "path": "desktop/connector/NotificationTarget.cs",
+                      "sha256": "67b1200c2807d630cf6628d397a484ca929c71545e4f2a7389bdd1a6d33e465e",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  },
+                  {
+                      "source": "host/LocalImageTarget.cs",
+                      "path": "desktop/tests/input-retry/LegacyImageTarget.cs",
+                      "sha256": "e3a4f73128c7a9c20520e9205c5bbc434dd19db9329e81a8c576156f4b2b1a26",
+                      "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
+                  }
+              ],
+    "sharedFiles": {
+        "host/app.manifest": "cf17dbec1e8b82519a1204b079ce5b6889bb1341081a2aa5164d80694beea938",
+        "host/ConsoleTitles.cs": "be2a827800d79167a7a35ff894429396e7c0b66aceb5592561246d6f0d1e9495",
+        "host/TerminalTabLocator.cs": "db05f8497c90244eb3d1692d3ed0b5f90d41d52418359af237a7cfa7284b9e4f",
+        "host/LocalBindingStore.cs": "904d30f3747a2ca1c686408d3cc3473dfd62132a16964d931600fa747dcc6283",
+        "host/FileUploads.cs": "01f467daae17e71748e08b6466fa9144950c57cab82a745e074d5fc144ef5646",
+        "host/ImageUploads.cs": "2b8c7d99c5a8b0a8457db6e95b955033f3844d6effaf9f9feb4342433dc272b2",
+        "host/DisplayText.cs": "6b17038bcae61a69bd635946603da70bce065f41f725fdc26c2bfaaa4cf0e45f",
+        "host/Protocol.cs": "b0665ed0999c9bb05b20956823eafff6aa6bd16fce2c42889fa612e1a0bfa5c3",
+        "host/CloseTerminal.cs": "b817e27de9ef950e3a1e5f6416ea42758a1db27839e257cd433e522b63480836"
+    }
+}
