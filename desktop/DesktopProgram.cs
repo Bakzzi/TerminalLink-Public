@@ -49,6 +49,7 @@ internal static class DesktopProgram {
   if(AutomaticUpdates.Handle(args))return;
   try{
    if(args.Length==1&&args[0]=="--visibility-guard"){VisibilityGuard.Run();return;}
+   if(args.Length==1&&args[0]=="--visibility-guard-check"){VisibilityGuard.Run(true);return;}
    if(args.Length==1&&args[0]=="--connector-guard"){ConnectorGuard.Run();return;}
    if(args.Length==1&&args[0]=="--connector-fixture"){ConnectorDockChecks.Fixture();return;}
    if(args.Length==1&&args[0]=="--connector-crash-fixture"){ConnectorDockChecks.CrashHost();return;}
@@ -77,7 +78,11 @@ internal static class DesktopProgram {
    if(!first){MessageDialog.Notify(null,"TerminalLink","TerminalLink Desktop이 이미 실행 중입니다.");return;}
    if(!demo){VisibilityLease.RecoverAbandoned();ConnectorDockLease.RecoverAbandoned();}
    var app=new System.Windows.Application{ShutdownMode=System.Windows.ShutdownMode.OnMainWindowClose};
-   app.DispatcherUnhandledException+=(_,e)=>{MessageDialog.Notify(app.MainWindow,"TerminalLink",e.Exception.Message);e.Handled=true;};
+   app.DispatcherUnhandledException+=(_,e)=>{
+    e.Handled=true;
+    if(app.MainWindow is DesktopWindow window&&window.RecoverTerminalLayout(e.Exception))return;
+    MessageDialog.Notify(app.MainWindow,"TerminalLink",e.Exception.Message);
+   };
    var main=new DesktopWindow(demo,args.Contains("--demo-render"),args.Contains("--live-check"),args.Contains("--phone-link"));
    if(args.Contains("--ui-check")||args.Contains("--demo-render")||args.Contains("--error-ui-check")||args.Contains("--attachment-ui-check")||args.Contains("--phone-ui-check")||args.Contains("--tray-ui-check")||args.Contains("--start-ui-check")){main.ShowActivated=false;main.ShowInTaskbar=false;main.WindowStartupLocation=System.Windows.WindowStartupLocation.Manual;main.Left=-4000;main.Top=-4000;}
    void CheckOnce(Func<Task> check){bool checking=false;main.Loaded+=async(_,_)=>{if(checking)return;checking=true;await check();};}

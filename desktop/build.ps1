@@ -1,4 +1,4 @@
-param([switch]$Checks)
+param([switch]$Checks,[string]$Output)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $python=Get-Command python -ErrorAction SilentlyContinue
@@ -6,7 +6,7 @@ if($python){$pythonExe=$python.Source}else{$pythonExe=Join-Path $env:USERPROFILE
 & $pythonExe (Join-Path $PSScriptRoot 'check-boundary.py')
 if($LASTEXITCODE -ne 0){throw 'Desktop source boundary failed'}
 if($Checks){& (Join-Path $PSScriptRoot 'tests/request-records/check.ps1')}
-$output=Join-Path $root 'dist\Desktop'
+if(!$output){$output=Join-Path $root 'dist\Desktop'}
 $oldProcessors=$env:DOTNET_PROCESSOR_COUNT
 try{
  $env:DOTNET_PROCESSOR_COUNT='2'

@@ -8,13 +8,13 @@ namespace TerminalLink;
 public partial class DesktopWindow {
  const string TabDragFormat="TerminalLink.Desktop.TabOrder.v1";
  readonly TabOrderStore tabOrder;
- bool reorderingTabs,addingTab;
+ bool reorderingTabs,addingTab,waitingForShell;
  DesktopTab? pressedTab,draggingTab;
  System.Windows.Point tabPressPoint;
  long lastDragScroll;
  TabDropMarker? dropMarker;
- internal Func<ConsoleTarget,bool>? DemoConfirmAdd;
- internal Func<ConsoleTarget,Task<ConsoleTarget>>? DemoOpenTab;
+ internal Func<ConsoleTarget?,bool>? DemoConfirmAdd;
+ internal Func<ConsoleTarget?,Task<ConsoleTarget>>? DemoOpenTab;
  internal Func<ConsoleTarget,bool>? DemoConfirmClose;
  internal Func<ConsoleTarget,Task>? DemoCloseTab;
 
@@ -75,13 +75,16 @@ public partial class DesktopWindow {
  }
  void EnsureTabSelection(){
   if(tabs.Count>0){
+   if(addingTab&&selected==null){UpdateTabControls();return;}
    if(selected==null||!tabs.Contains(selected)){var active=tabs.Where(t=>t.Name==t.Target.Window.Title).ToArray();Tabs.SelectedItem=tabs.FirstOrDefault(t=>t.Id==updateSelection)??(active.Length==1?active[0]:tabs[0]);updateSelection="";}
   }else{
-   requestWindow?.Close();selected=null;Tabs.SelectedItem=null;selectionVersion++;
+   DismissCodexMenu();selected=null;Tabs.SelectedItem=null;selectionVersion++;
+   RequestStack.Children.Clear();InlineRequests.Visibility=Visibility.Collapsed;UpdateCodexControls();
    Composer.Clear();Messages.ItemsSource=null;TerminalText.Clear();TabTitle.Text="TerminalLink";AttachmentLabel();
    Composer.IsEnabled=SendButton.IsEnabled=AttachButton.IsEnabled=NativeButton.IsEnabled=false;
    RequestButton.Visibility=Visibility.Collapsed;LatestButton.Visibility=Visibility.Hidden;ActivityText.Text="";Footer.Text="열려 있는 터미널 없음";
-   EmptyText.Text="열려 있는 Windows Terminal이 없습니다.\n평소 사용하던 Windows Terminal을 열면 자동으로 표시됩니다.";EmptyText.Visibility=Visibility.Visible;
+   EmptyText.Text=waitingForShell?"Windows Terminal의 탭을 확인하고 있어요.":"열려 있는 Windows Terminal이 없습니다.\n왼쪽의 ‘＋ 새 탭’으로 첫 창을 열 수 있어요.";EmptyText.Visibility=Visibility.Visible;
+   if(waitingForShell)Footer.Text="터미널 확인 중";
   }
   UpdateTabControls();
  }
@@ -114,16 +117,39 @@ public partial class DesktopWindow {
  void ApplyTabOrder(){
   var wanted=tabOrder.Arrange(tabs);KeepTabSelection(()=>{for(int i=0;i<wanted.Length;i++){int old=tabs.IndexOf(wanted[i]);if(old!=i)tabs.Move(old,i);}});
  }
- void UpdateTabControls(){AddTabButton.IsEnabled=!addingTab&&selected!=null&&tabs.Contains(selected);AddTabButton.Content=addingTab?"추가 중…":"＋ 새 탭";AddTabButton.ToolTip=selected==null?"Windows Terminal을 열면 여기에 탭을 추가할 수 있어요.":"선택한 Windows Terminal 창에 새 탭 추가";}
+ void UpdateTabControls(){
+  AddTabButton.IsEnabled=!closing&&!addingTab&&(selected==null?tabs.Count==0&&!waitingForShell:tabs.Contains(selected));
+  AddTabButton.Content=addingTab?"추가 중…":"＋ 새 탭";
+  AddTabButton.ToolTip=selected==null?"Windows Terminal 기본 프로필로 첫 창 열기":"선택한 Windows Terminal 창에 새 탭 추가";
+ }
  async Task AddTab(){
-  var source=selected?.Target;if(source==null||addingTab||closing)return;addingTab=true;UpdateTabControls();
+  var prior=selected;var source=prior?.Target;long version=selectionVersion;
+  bool Current()=>!closing&&version==selectionVersion&&selected==prior&&(prior==null?tabs.Count==0&&!waitingForShell:tabs.Contains(prior));
+  if(addingTab||!Current())return;
+  addingTab=true;UpdateTabControls();
   try{
-   bool confirm=demo&&DemoConfirmAdd!=null?DemoConfirmAdd(source):MessageDialog.Confirm(this,"새 탭","선택한 Windows Terminal 창에 새 탭을 추가할까요?","새 탭 만들기");
-   if(!confirm||closing)return;
-   ConsoleTarget added;
-   if(demo){added=DemoOpenTab!=null?await DemoOpenTab(source):new(source.OriginalWindow,tabs.Max(t=>t.Target.Pid)+1,DateTime.UtcNow.Ticks,"새 탭 · 미리보기");if(!closing)tabs.Add(new(added,receipts));}
-   else{added=await Task.Run(()=>NewTerminal.Open(source,DesktopSession.Windows,life.Token));if(!closing)await Refresh();}
-   if(!closing){SetPhoneView(false);Tabs.SelectedItem=tabs.FirstOrDefault(t=>t.Id==added.Id);}
+   string prompt=source==null?"Windows Terminal 기본 프로필로 첫 창을 열까요?":"선택한 Windows Terminal 창에 새 탭을 추가할까요?";
+   bool confirm=demo&&DemoConfirmAdd!=null?DemoConfirmAdd(source):MessageDialog.Confirm(this,"새 탭",prompt,"새 탭 만들기");
+   if(!confirm||!Current())return;
+   SetPhoneView(false);
+   string? opened;
+   if(demo){
+    var added=DemoOpenTab!=null?await DemoOpenTab(source):new(source?.OriginalWindow??new(1,1,"미리보기","WindowsTerminal"),tabs.Select(t=>t.Target.Pid).DefaultIfEmpty().Max()+1,DateTime.UtcNow.Ticks,"새 탭 · 미리보기");
+    if(closing)return;
+    tabs.Add(new(added,receipts));opened=added.Id;
+   }else{
+    opened=await Task.Run(()=>TerminalCreation.Open(source,DesktopSession.Windows,()=>true,life.Token));
+    if(!closing)await Refresh();
+   }
+   if(closing||phoneView)return;
+   var created=tabs.FirstOrDefault(t=>t.Id==opened);
+   if(prior!=null&&version!=selectionVersion||selected!=prior)return;
+   if(created==null){
+    if(selected==null&&tabs.Count>0)EmptyText.Text="열린 터미널이 여러 개입니다. 왼쪽에서 사용할 탭을 선택하세요.";
+    Error("새 탭 열기를 요청했습니다. 터미널 목록을 확인하세요.");return;
+   }
+   Tabs.SelectedItem=created;Tabs.ScrollIntoView(created);
+   if(source==null&&!terminalView)SetView(true);
   }finally{addingTab=false;if(!closing)UpdateTabControls();}
  }
  sealed class TabDropMarker:Adorner{

@@ -6,7 +6,7 @@ internal static class SentEchoChecks {
   tab.ConfirmSent("echo",1,"Same text",Array.Empty<string>());check(tab.Messages.Count==2&&original.messages.Length==1,"confirmed echo appears without changing original history");
   var unconfirmed=tab.Messages[^1];
   check(unconfirmed.PendingReceipt&&unconfirmed.Speaker=="나 · 접수 확인 중","native write acknowledgement is visible but not presented as Codex acceptance");
-  unconfirmed.RefreshDelivery(Environment.TickCount64+8001);
+  check(tab.DeliveryStatus=="Codex 접수 확인 중…"&&tab.RefreshDelivery(Environment.TickCount64+8001)&&tab.DeliveryStatus.StartsWith("접수 미확인"),"Previous final answer is not the status for a new input and a timeout refreshes the footer");
   check(unconfirmed.Speaker=="나 · 접수 미확인"&&unconfirmed.Text=="Same text","missing acceptance becomes explicit and preserves the full recoverable text");
   tab.Accept(frame,new("unavailable",[],false,source:"unavailable",readState:"failed"));
   check(ReferenceEquals(tab.Messages[^1],unconfirmed)&&tab.Messages[^1].PendingReceipt,"temporary read failure cannot clear the pending message or promote it to accepted");
@@ -17,9 +17,14 @@ internal static class SentEchoChecks {
   tab.Accept(frame,first with{});check(tab.Messages.Count(m=>m.Text=="Same text")==2,"repeated snapshots cannot consume the second identical send");
   var second=first with{messages=first.messages.Append(new("user","","Same text",3)).ToArray()};tab.Accept(frame,second);
   check(tab.Messages.Count(m=>m.Text=="Same text")==2&&tab.Messages.All(m=>m.Sequence>0),"original records replace both echoes without duplicates");
+  check(tab.DeliveryStatus.Length==0,"Confirmed user records release the pending footer");
   check(tab.Messages.All(m=>!m.PendingReceipt)&&tab.Messages[^1].Speaker=="나","only matching original messages remove the unconfirmed submission status");
   tab.ConfirmSent("echo",1,"Same text",Array.Empty<string>());check(tab.Messages.Count==4,"later identical send cannot match an already consumed record");
   tab.Accept(frame,new("other",Array.Empty<ConversationMessage>(),false));check(tab.Messages.Count==0,"confirmed identity change cannot display an old conversation echo");
+  tab.ConfirmSent("echo",3,"Late attachment",["report.txt"]);
+  check(tab.Messages.Count==0,"an acknowledgement arriving after a thread switch stays off the other thread");
+  tab.Accept(frame,second);
+  check(tab.Messages.Count==5&&tab.Messages.Count(m=>m.PendingReceipt)==2&&tab.Messages[^1].Text.Contains("report.txt"),"returning to the conversation restores pending receipts and attachment names");
   var beforeAck=new DesktopTab(target);beforeAck.Accept(frame,first);beforeAck.ConfirmSent("echo",1,"Same text",Array.Empty<string>());check(beforeAck.Messages.Count==2,"record arriving before send acknowledgement is not duplicated");
   check(SentEchoes.Matches("[Image #1] Caption",new("t",1,"Caption",new[]{"photo.png"},-1)),"image caption can reconcile its confirmed echo");
  }

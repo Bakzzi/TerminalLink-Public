@@ -13,7 +13,7 @@ internal static class RemoteImages {
   internal FileUploads.Attachment[] Documents=>photos.Where(p=>!p.image).Select(p=>new FileUploads.Attachment(directory+"/"+p.name,p.title)).ToArray();
  }
  internal static string FileName(int index,string title){string ext=Path.GetExtension(title);return index+".file"+(Regex.IsMatch(ext,@"\A\.[A-Za-z0-9]{1,16}\z")?ext.ToLowerInvariant():"");}
- internal static string Caption(string text){text=text.Replace("\r\n","\n").Replace("\r","\n");if(text.Length>4096||text.Any(c=>char.IsControl(c)&&c!='\n'))throw new IOException("설명은 제어 문자 없이 4096자 이내로 입력하세요.");return text;}
+ internal static string Caption(string text){text=text.Replace("\r\n","\n").Replace("\r","\n");if(text.Length>ConsoleNative.InputTextLimit||text.Any(c=>char.IsControl(c)&&c!='\n'))throw new IOException("설명은 제어 문자 없이 4096자 이내로 입력하세요.");return text;}
  internal static void Validate(Upload upload){
   if(!Regex.IsMatch(upload.directory,@"\A/tmp/terminallink-attachments(?:-v2)?-[0-9]+/[a-f0-9]{32}\z")||upload.photos.Length is <1 or >4)throw new IOException("원격 첨부 경로가 유효하지 않습니다.");
   ValidateFiles(upload.photos);
@@ -48,19 +48,25 @@ internal static class RemoteImages {
    using var cancel=ct.Register(()=>{try{sftp.Dispose();}catch{}try{ssh.Dispose();}catch{}});
    ct.ThrowIfCancellationRequested();RemoteCodexFeed.Verify(ssh,bound);
    string id=Guid.NewGuid().ToString("N");string dir=Files(ssh,new{op="prepare",id,photos}).Str("directory");upload=new(bound,dir,photos);Validate(upload);
+   ImageInput.ValidateInput(upload.ImagePaths,Prompt(upload,caption));
    for(int i=0;i<sources.Length;i++){ct.ThrowIfCancellationRequested();using var input=File.OpenRead(sources[i]);sftp.UploadFile(input,upload.Paths[i],false);sftp.ChangePermissions(upload.Paths[i],600);}
    Files(ssh,new{op="verify",directory=upload.directory,photos});
    ct.ThrowIfCancellationRequested();RemoteCodexFeed.RequireProfile(bound,bridge.Latest!);RemoteCodexFeed.Verify(ssh,bound);return upload;
   }catch(Exception e){
    if(upload!=null)try{using var cleanup=RemoteCodexFeed.Connect(profile);Files(cleanup,new{op="remove",directory=upload.directory,photos=upload.photos});}catch{}
    if(token.IsCancellationRequested)throw new OperationCanceledException(token);
+   if(e is ImageInput.InvalidPaste)throw;
    throw new IOException(ct.IsCancellationRequested?"첨부 업로드 시간이 초과됐습니다. 터미널에는 입력하지 않았습니다.":"원격 첨부 업로드에 실패했습니다. 터미널에는 입력하지 않았습니다.",e);
   }
  }
+ static string Prompt(Upload upload,string caption){
+  caption=Caption(caption);var documents=upload.Documents;
+  return documents.Length==0?caption:ImageInput.FilePrompt(caption,documents,"원격");
+ }
  // No Enter until identity, native image markers and exact caption agree.
  internal static void Deliver(Upload upload,string caption,Action verify,Action<int,string> draft,Action<string> paste,Action enter){
-  Validate(upload);caption=Caption(caption);if(upload.Documents.Length>0)caption=ImageInput.FilePrompt(caption,upload.Documents,"원격");
-  ImageInput.Deliver(upload.ImagePaths,caption,verify,draft,paste,enter);
+  Validate(upload);
+  ImageInput.Deliver(upload.ImagePaths,Prompt(upload,caption),verify,draft,paste,enter);
  }
  internal static object Input(IntPtr read,IntPtr write,JsonElement message){
   string request=message.Str("request");bool touched=false;long deadline=Environment.TickCount64+25000;
@@ -71,8 +77,8 @@ internal static class RemoteImages {
    Files(client,new{op="verify",directory=upload.directory,photos=upload.photos});
    void Verify(){if(Environment.TickCount64>deadline)throw new IOException("원격 입력 확인 시간이 초과됐습니다.");RemoteCodexFeed.RequireProfile(upload.binding,ConsoleNative.Read(read));RemoteCodexFeed.Verify(client,upload.binding);if(Environment.TickCount64>deadline)throw new IOException("원격 입력 확인 시간이 초과됐습니다.");}
    void Draft(int count,string caption)=>ImageInput.WaitDraft(()=>ConsoleNative.Read(read),count,caption,()=>{if(Environment.TickCount64>deadline)throw new IOException("원격 입력 확인 시간이 초과됐습니다.");});
-   Deliver(upload,message.Str("text"),Verify,Draft,text=>{touched=true;ConsoleNative.WriteRemotePaste(write,text);ConsoleNative.SettleInput(write);},()=>{if(Environment.TickCount64>deadline)throw new IOException("원격 입력 확인 시간이 초과됐습니다.");ConsoleNative.Write(write,JsonSerializer.SerializeToElement(new{op="key",key="ENTER"}));});
-   return new{notificationResult=request,ok=true,message="원격 Codex에 첨부와 메시지를 보냈습니다."};
+   Deliver(upload,message.Str("text"),Verify,Draft,text=>{touched=true;ConsoleNative.WriteRemotePaste(write,text);ConsoleNative.SettleInput(write);},()=>{if(Environment.TickCount64>deadline)throw new IOException("원격 입력 확인 시간이 초과됐습니다.");ConsoleNative.SubmitAttachment(write);});
+   return new{notificationResult=request,ok=true,delivery="InputWritten",message="터미널에 첨부와 메시지를 입력했습니다. 대화 접수 여부는 별도로 확인합니다."};
   }catch(Exception){return new{notificationResult=request,ok=false,message=touched?"원격 첨부 입력을 확인하지 못해 전송을 멈췄습니다. 자동 재전송은 하지 않았습니다. 터미널 입력칸을 확인하세요.":"원격 대화 또는 빈 입력칸을 확인하지 못했습니다. 원래 터미널에서 현재 Codex 입력칸을 확인하세요."};}
  }
  // Same-user, non-symlink private directories. Copies expire after seven days on next upload.

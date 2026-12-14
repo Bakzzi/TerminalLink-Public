@@ -64,6 +64,20 @@ public partial class DesktopWindow {
    UpdateLayout();var row=(System.Windows.Controls.ListBoxItem)Tabs.ItemContainerGenerator.ContainerFromItem(tab);row.ApplyTemplate();
    var background=(System.Windows.Controls.Border)row.Template.FindName("item",row);
    check(background.Background.ToString()=="#FF292E32","conversation page highlights its selected terminal tab");
+   var lookup=new TaskCompletionSource<ConnectorWindow?>(TaskCreationOptions.RunContinuationsAsynchronously);int lookups=0;
+   DemoConnector=()=>{lookups++;return lookup.Task;};
+   var firstAttach=EnsurePhoneLink(false,false);await Dispatcher.Yield(DispatcherPriority.Loaded);
+   PhoneLinkButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+   check(ReferenceEquals(phoneWork,firstAttach)&&lookups==1,"repeated phone-link clicks keep the same pending attachment task");
+   phoneClosing=true;
+   try{
+    var closeDuringAttach=ClosePhoneLink(true);
+    check(!closeDuringAttach.IsCompleted,"closing waits for the originally scheduled attachment");
+    lookup.SetResult(fixture.target);await closeDuringAttach;
+    check(phoneLease==null&&ConnectorNative.Same(fixture.target)&&ConnectorNative.GetProp(new(fixture.target.Handle),ConnectorNative.Marker)==IntPtr.Zero,
+     "connector found after closing begins does not dock or display a connection success");
+   }finally{phoneClosing=false;}
+   SetPhoneView(false);
    DemoConnector=()=>Task.Run(ConnectorNative.FindFixture);
    await EnsurePhoneLink(false,false);await Task.Delay(100);UpdateLayout();
    check(phoneLease?.Healthy==true&&!phoneView&&!ConnectorNative.IsWindowVisible(new(fixture.target.Handle)),"startup adopts and hides the existing connector without opening the phone page");
@@ -97,6 +111,16 @@ public partial class DesktopWindow {
    check(ConnectorNative.Same(fixture.target)&&!ConnectorNative.IsWindowVisible(new(fixture.target.Handle))&&ConnectorNative.GetProp(new(fixture.target.Handle),ConnectorNative.Marker)==IntPtr.Zero,"normal app exit releases the dock but leaves the connector alive and hidden");
    await EnsurePhoneLink(false,false);await ShowPhoneLink();await Task.Delay(100);
    check(phoneLease?.Healthy==true&&phoneLease.Target==fixture.target&&ConnectorNative.IsWindowVisible(new(fixture.target.Handle)),"next app session reuses the background connector without starting a duplicate");
+   await phoneLease!.StopGuardForCheck();
+   check(ConnectorNative.GetProp(new(fixture.target.Handle),ConnectorNative.Marker)==new IntPtr(Environment.ProcessId),"stopped isolated guard leaves the dock marker for fallback recovery");
+   await ClosePhoneLink(true);
+   for(int i=0;i<20&&ConnectorNative.IsWindowVisible(new(fixture.target.Handle));i++)await Task.Delay(25);
+   const long visibleStyle=0x10000000L;
+   check(phoneLease==null&&ConnectorNative.Same(fixture.target)&&ConnectorNative.GetProp(new(fixture.target.Handle),ConnectorNative.Marker)==IntPtr.Zero&&
+    !ConnectorNative.IsWindowVisible(new(fixture.target.Handle))&&
+    (ConnectorNative.GetStyle(new(fixture.target.Handle),-16).ToInt64()&~visibleStyle)==(original.Style&~visibleStyle)&&
+    ConnectorNative.GetStyle(new(fixture.target.Handle),-20).ToInt64()==original.ExStyle,
+    "background detach restores connector ownership and styles when the guard has already exited");
    await ClosePhoneLink();SetPhoneView(false);
    crash=Process.Start(DesktopProgram.Worker("--connector-crash-fixture"))!;_=crash.StandardError.ReadToEndAsync();
    await crash.StandardInput.WriteLineAsync(JsonSerializer.Serialize(fixture.target));await crash.StandardInput.FlushAsync();

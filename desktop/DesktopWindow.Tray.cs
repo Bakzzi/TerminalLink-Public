@@ -32,13 +32,14 @@ public partial class DesktopWindow {
  void MinimizeToTray(){
   if(inTray||closing)return;
   try{
+   SaveVisiblePosition(true);
    EnsureTray();trayIcon!.Visible=true;trayTaskbar=ShowInTaskbar;inTray=true;
    ShowInTaskbar=false;Hide();
   }catch(Exception e){WindowState=trayRestoreState;Error("트레이 아이콘을 만들지 못했습니다. "+e.Message);}
  }
  void RestoreFromTray(){
   if(closing)return;
-  if(inTray){var restore=trayRestoreState;inTray=false;ShowInTaskbar=trayTaskbar;Show();WindowState=restore;}
+  if(inTray){var restore=trayRestoreState;inTray=false;ShowInTaskbar=trayTaskbar;Show();WindowState=restore;if(selected is {} tab)RestoreView(tab,terminalView);}
   if(trayIcon!=null)trayIcon.Visible=false;
   if(!demo)Activate();
  }

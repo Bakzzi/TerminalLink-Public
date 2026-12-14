@@ -63,8 +63,8 @@ internal static class WindowVisibility {
 }
 
 internal sealed class VisibilityLease : IDisposable {
- readonly Process guard;readonly SemaphoreSlim gate=new(1,1);readonly Dictionary<long,WindowDisplay> owned=new();
- readonly bool synthetic;bool disposed;
+ Process? guard;readonly SemaphoreSlim gate=new(1,1);readonly Dictionary<long,WindowDisplay> owned=new();
+ readonly bool synthetic,delayForCheck;bool disposed;
  static string Journal=>Path.Combine(DesktopPaths.Root,"hidden-windows.json");
  sealed record Recovery(int owner,long started,WindowDisplay[] windows);
  internal static void RecoverAbandoned(){
@@ -72,28 +72,48 @@ internal sealed class VisibilityLease : IDisposable {
    foreach(var state in r.windows)WindowVisibility.Restore(state);
   }catch{}
  }
- internal VisibilityLease(bool synthetic=false){this.synthetic=synthetic;guard=Process.Start(DesktopProgram.Worker("--visibility-guard"))??throw new IOException("창 복구 장치를 시작하지 못했습니다.");_=guard.StandardError.ReadToEndAsync();}
+ internal VisibilityLease(bool synthetic=false,bool delayForCheck=false){
+  if(delayForCheck&&!synthetic)throw new ArgumentException(nameof(delayForCheck));
+  this.synthetic=synthetic;this.delayForCheck=delayForCheck;guard=StartGuard();
+ }
+ Process StartGuard(){
+  var worker=Process.Start(DesktopProgram.Worker(delayForCheck?"--visibility-guard-check":"--visibility-guard"))??throw new IOException("창 복구 장치를 시작하지 못했습니다.");
+  _=worker.StandardError.ReadToEndAsync();return worker;
+ }
+ void StopGuard(){
+  if(guard is not {} worker)return;
+  try{worker.StandardInput.Close();}catch(IOException){}
+  if(!worker.WaitForExit(250)){
+   try{worker.Kill();}catch(InvalidOperationException)when(worker.HasExited){}
+   if(!worker.WaitForExit(2000))throw new IOException("창 복구 장치가 종료되지 않았습니다.");
+  }
+  guard=null;worker.Dispose();
+ }
  void Save(){if(synthetic)return;Directory.CreateDirectory(DesktopPaths.Root);using var self=Process.GetCurrentProcess();File.WriteAllText(Journal,JsonSerializer.Serialize(new Recovery(self.Id,self.StartTime.ToUniversalTime().Ticks,owned.Values.ToArray())));}
  internal async Task Set(TerminalWindow window,bool hide){
   await gate.WaitAsync();try{
    if(disposed)throw new ObjectDisposedException(nameof(VisibilityLease));if(hide&&owned.ContainsKey(window.Handle)||!hide&&!owned.ContainsKey(window.Handle))return;
+   var worker=guard??=StartGuard();
    WindowDisplay state;if(hide){state=WindowVisibility.Capture(window,Environment.ProcessId,synthetic);owned[window.Handle]=state;Save();}else state=owned[window.Handle];
-   await guard.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new{state,hide}));await guard.StandardInput.FlushAsync();
-   var line=await guard.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(4));if(line!="ok")throw new IOException(line??"창 복구 장치가 종료되었습니다.");
+   await worker.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new{state,hide}));await worker.StandardInput.FlushAsync();
+   var line=await worker.StandardOutput.ReadLineAsync().WaitAsync(delayForCheck?TimeSpan.FromMilliseconds(100):TimeSpan.FromSeconds(4));
+   if(disposed)throw new ObjectDisposedException(nameof(VisibilityLease));if(line!="ok")throw new IOException(line??"창 복구 장치가 종료되었습니다.");
    if(!hide){owned.Remove(window.Handle);Save();}
-  }catch{Restore();throw;}finally{gate.Release();}
+  }catch{if(!disposed){StopGuard();Restore();}throw;}finally{gate.Release();}
  }
  void Restore(){foreach(var pair in owned.ToArray())try{WindowVisibility.Restore(pair.Value);owned.Remove(pair.Key);}catch{}try{Save();}catch{}}
- internal void CheckHealth(){if(!disposed&&guard.HasExited){Restore();throw new IOException("창 복구 장치가 종료되어 터미널을 다시 표시했습니다. 앱을 다시 열어 주세요.");}}
- internal void DisconnectForCheck(){if(!synthetic)throw new InvalidOperationException();guard.StandardInput.Close();long until=Environment.TickCount64+5000;while(!guard.HasExited&&Environment.TickCount64<until){System.Windows.Forms.Application.DoEvents();Thread.Sleep(10);}if(!guard.HasExited)throw new IOException("Guardian did not exit");}
- public void Dispose(){if(disposed)return;disposed=true;Restore();try{guard.StandardInput.Close();}catch{}guard.Dispose();}
+ internal void CheckHealth(){if(!disposed&&guard?.HasExited==true){StopGuard();Restore();throw new IOException("창 복구 장치가 종료되어 터미널을 다시 표시했습니다.");}}
+ internal bool HasGuardForCheck=>synthetic&&guard!=null;
+ internal void DisconnectForCheck(){if(!synthetic||guard is not {} worker)throw new InvalidOperationException();worker.StandardInput.Close();long until=Environment.TickCount64+5000;while(!worker.HasExited&&Environment.TickCount64<until){System.Windows.Forms.Application.DoEvents();Thread.Sleep(10);}if(!worker.HasExited)throw new IOException("Guardian did not exit");}
+ public void Dispose(){if(disposed)return;StopGuard();disposed=true;Restore();}
 }
 
 internal static class VisibilityGuard {
- internal static void Run(){
+ internal static void Run(bool delayForCheck=false){
   var owned=new Dictionary<long,WindowDisplay>();using var input=new StreamReader(Console.OpenStandardInput(),System.Text.Encoding.UTF8);using var output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)){AutoFlush=true};
   try{string? line;while((line=input.ReadLine())!=null){try{
    using var doc=JsonDocument.Parse(line);var state=doc.RootElement.GetProperty("state").Deserialize<WindowDisplay>()??throw new IOException("대상이 없습니다.");bool hide=doc.RootElement.GetProperty("hide").GetBoolean();
+   if(delayForCheck&&state.Synthetic)Thread.Sleep(2000);
    if(hide){owned[state.Window.Handle]=state;WindowVisibility.Hide(state);}
    else if(owned.TryGetValue(state.Window.Handle,out var old)){WindowVisibility.Restore(old);owned.Remove(state.Window.Handle);}
    output.WriteLine("ok");

@@ -11,7 +11,9 @@ internal static class LocalDaemonFeed {
   readonly object sync=new();readonly CodexFeed feed=new();long length=-1;DateTime write;
   internal Conversation? Read(string path){lock(sync){var info=new FileInfo(path);if(info.Length!=length||info.LastWriteTimeUtc!=write){feed.ReadAdded(path);length=info.Length;write=info.LastWriteTimeUtc;}return View();}}
 #if DESKTOP
-  internal bool Changed(string path,Conversation expected){lock(sync){var info=new FileInfo(path);return info.Length!=length||info.LastWriteTimeUtc!=write||!ReferenceEquals(view,expected);}}
+  readonly VerifiedRecordReader desktopFeed=new();
+  internal Conversation? ReadDesktop(string path){lock(sync){var next=desktopFeed.Read(path);if(!ReferenceEquals(next,original)){original=next;view=next is null?null:next with{readOnly=true};}return view;}}
+  internal bool Changed(string path,Conversation expected){lock(sync)return !ReferenceEquals(view,expected)||desktopFeed.Changed(path);}
 #endif
   internal Conversation? original,view;
   Conversation? View(){var next=feed.Snapshot;if(next!=original){original=next;view=next is null?null:next with{readOnly=true};}return view;}
@@ -47,6 +49,9 @@ internal static class LocalDaemonFeed {
   string identity=Identity(frame);if(identity.Length==0)return null;
   if(ShellActive(frame)||Regex.IsMatch(frame.text,@"(?im)^\s*Side from main thread\b")){Forget(identity);return null;}
   Catalog snapshot;lock(gate){snapshot=catalog;if(!refreshing&&Environment.TickCount64>=nextRefresh){refreshing=true;_=Task.Run(Refresh);}}
+#if DESKTOP
+  if(!snapshot.available)return PreviouslyLinkedDesktopRecord(snapshot,identity,frame);
+#endif
   if(!snapshot.available)return null;
   // The daemon must still be exactly the process that verified this catalog.
   if(Daemon()?.key!=snapshot.daemon)return null;
@@ -70,6 +75,9 @@ internal static class LocalDaemonFeed {
   var match=ScreenConversation.Recognizes(frame)?Match(frame,snapshot.candidates):null;
 #if DESKTOP
   if(match==null&&NativeFieldPrompt.Parse(frame.text)!=null)match=Match(frame,snapshot.candidates);
+  if(match==null&&linkedBefore==null&&Anchors(frame).Length==0&&
+   ActiveViewportEvidence.Find(frame,identity,snapshot.candidates,Path.Combine(home,"session_index.jsonl")) is {} identified)
+   match=ReloadVerified(identified,snapshot.daemon)?.conversation;
 #endif
   lock(gate){
    if(match!=null){bindings[identity]=match.id;Saved.Remember(identity,snapshot.daemon,match);return match;}
@@ -83,6 +91,103 @@ internal static class LocalDaemonFeed {
  }
  // The callback must freshly verify the bound record's owner. No viewport or old-chat fallback.
 #if DESKTOP
+ internal static Conversation? ReadViewportDisplay(ConsoleFrame frame){
+  if(!CanReadDesktopTab(frame))return null;
+  string identity=Identity(frame);
+  if(identity.Length==0)return null;
+  Catalog snapshot;lock(gate)snapshot=catalog;
+  if(!snapshot.available||Daemon()?.key!=snapshot.daemon)return null;
+  var match=ActiveViewportEvidence.Find(frame,identity,snapshot.candidates,Path.Combine(home,"session_index.jsonl"),useIndependentQuestions:true);
+  if(match==null||!Compatible(frame,match.conversation))return null;
+  var confirmed=ReloadVerified(match,snapshot.daemon);
+  return confirmed!=null&&Identity(frame)==identity&&Compatible(frame,confirmed.conversation)?confirmed.conversation:null;
+ }
+ internal static Candidate? UniqueExactQuestions(ConsoleFrame frame,Candidate[] candidates){
+  var anchors=Anchors(frame);
+  if(anchors.Length<2)return null;
+  bool Matches(Conversation chat){
+   int at=0;
+   var distinct=new HashSet<string>(StringComparer.Ordinal);
+   foreach(var message in chat.messages){
+    if(message.role!="user")continue;
+    var exact=UserForms(message.text).FirstOrDefault(anchors[at].exact.Contains);
+    if(exact==null)continue;
+    distinct.Add(exact);
+    if(++at==anchors.Length)return distinct.Count>=2;
+   }
+   return false;
+  }
+  var matches=candidates.Where(c=>Matches(c.conversation)).Take(2).ToArray();
+  return matches.Length==1?matches[0]:null;
+ }
+ internal static (string Owner,bool Loading) DesktopCatalogStatus(){
+  string owner=Daemon()?.key??"";
+  lock(gate)return(owner,owner.Length>0&&refreshing&&catalog.daemon!=owner);
+ }
+ internal static bool CanReadDesktopTab(ConsoleFrame frame)=>ScreenConversation.Recognizes(frame)&&!ShellActive(frame)&&!Regex.IsMatch(frame.text,@"(?im)^\s*Side from main thread\b");
+ internal static bool DesktopMatchesLatestTurn(ConsoleFrame frame,Conversation original){
+  // A folded block can also contain a fully visible question on its first line.
+  // Require exact latest-question evidence; a folded prefix cannot qualify by itself.
+  if(Anchors(frame).LastOrDefault() is not {} question||
+   original.messages.LastOrDefault(m=>m.role=="user") is not {} latest||
+   !UserForms(latest.text).Any(question.exact.Contains))return false;
+  return CompletedAnswerEvidence.MatchesLatestFinalPrefix(frame,original);
+ }
+ internal static DesktopRecordLookup.Result? ReadDesktopTab(ConsoleFrame frame,string identity){
+  if(!CanReadDesktopTab(frame))return null;
+  var daemon=Daemon();if(daemon==null)return null;
+  try{
+   string? id=ActiveViewportEvidence.UniqueIndexedThread(frame.title,ActiveViewportEvidence.ReadNames(Path.Combine(home,"session_index.jsonl")));
+   if(id==null)return null;
+   string writerLock=Path.Combine(home,"thread-writer-locks",id+".lock");
+   if(!File.Exists(writerLock)||!CodexFeed.Owners(writerLock).Contains(daemon.Value.pid))return null;
+   var paths=Directory.EnumerateFiles(Path.Combine(home,"sessions"),"rollout-*-"+id+".jsonl",SearchOption.AllDirectories).Take(2).ToArray();
+   if(paths.Length!=1||!CodexFeed.Owners(paths[0]).Contains(daemon.Value.pid))return null;
+   string path=paths[0];bool commandsOnly=Anchors(frame).Length==0&&!DesktopActivity.Completed(frame);
+   if(commandsOnly&&!ActiveViewportEvidence.ContainsCommands(path,ActiveViewportEvidence.VisibleCommands(frame)))return null;
+   var original=ReadDesktopRecord(path,thread=>thread.Equals(id,StringComparison.OrdinalIgnoreCase));
+   if(original==null||!Compatible(frame,original))return null;
+   bool latestTurn=!commandsOnly&&Match(frame,new[]{new Candidate(path,original)})==null;
+   if(latestTurn&&!DesktopMatchesLatestTurn(frame,original))return null;
+   if(Daemon()?.key!=daemon.Value.key||Identity(frame)!=identity||!CodexFeed.Owners(writerLock).Contains(daemon.Value.pid)||
+    !CodexFeed.Owners(path).Contains(daemon.Value.pid))return null;
+   // The caller owns this display snapshot. It does not modify the input catalog or saved links.
+   return new(original,latestTurn);
+  }catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException){return null;}
+ }
+ static Conversation? ReadDesktopRecord(string path,Func<string,bool> accepts){
+  using var input=new StreamReader(new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete));
+  using var meta=JsonDocument.Parse(input.ReadLine()??"{}");
+  if(meta.RootElement.ValueKind!=JsonValueKind.Object||meta.RootElement.Str("type")!="session_meta"||!meta.RootElement.TryGetProperty("payload",out var payload)||payload.ValueKind!=JsonValueKind.Object)
+   throw new IOException("대화 기록의 시작을 확인할 수 없습니다.");
+  string id=payload.Str("id");
+  if(!CodexFeed.InteractiveOrigin(payload)||!accepts(id)||!Path.GetFileNameWithoutExtension(path).EndsWith(id,StringComparison.OrdinalIgnoreCase))return null;
+  var parsed=records.GetOrAdd(path,_=>new()).ReadDesktop(path);
+  if(parsed?.id!=id)throw new IOException("대화 기록의 식별자가 바뀌었습니다.");
+  return parsed;
+ }
+ static Conversation? PreviouslyLinkedDesktopRecord(Catalog snapshot,string identity,ConsoleFrame frame){
+  if(snapshot.candidates.Length==0||Daemon()?.key!=snapshot.daemon)return null;
+  string? thread;Conversation? stored;
+  lock(gate){
+   bindings.TryGetValue(identity,out thread);
+   stored=thread==null?Saved.Restore(identity,snapshot.daemon,snapshot.candidates.Select(c=>c.conversation)):null;
+  }
+  return IncompleteCatalogMatch(snapshot,thread,stored,c=>Compatible(frame,c));
+ }
+ internal static Conversation? IncompleteCatalogMatch(Catalog snapshot,string? thread,Conversation? stored,Func<Conversation,bool> compatible){
+  // A missing competing record cannot establish a new binding or authorize an input.
+  var known=stored;
+  if(thread!=null){
+   var matches=snapshot.candidates.Where(c=>c.conversation.id==thread).Take(2).ToArray();
+   known=matches.Length==1?matches[0].conversation:null;
+  }
+  return known!=null&&compatible(known)?known:null;
+ }
+ internal static bool TryDesktopCatalogRecord(Func<Conversation?> read,out Conversation? conversation){
+  try{conversation=read();return true;}
+  catch(Exception e)when(e is IOException or UnauthorizedAccessException or JsonException){conversation=null;return false;}
+ }
  internal static Candidate? DesktopRefresh(Candidate linked,Func<Candidate,bool> changed,Func<Candidate,Candidate?> reload){
   try{if(!changed(linked))return linked;var fresh=reload(linked);return fresh?.conversation.id==linked.conversation.id?fresh:null;}catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
  }
@@ -148,11 +253,41 @@ internal static class LocalDaemonFeed {
   try{
    var current=Daemon();if(current?.key!=daemon||!CodexFeed.Owners(candidate.path).Contains(current.Value.pid))return null;
    if(!records.TryGetValue(candidate.path,out var record))return null;
+#if DESKTOP
+   if(OperatingSystem.IsWindows()){
+    var verified=record.ReadDesktop(candidate.path);
+    if(Daemon()?.key!=daemon||verified?.id!=candidate.conversation.id)return null;
+    return ReferenceEquals(verified,candidate.conversation)?candidate:new(candidate.path,verified);
+   }
+#endif
    var latest=record.Read(candidate.path);
    if(Daemon()?.key!=daemon||latest?.id!=candidate.conversation.id)return null;
    return ReferenceEquals(latest,candidate.conversation)?candidate:new(candidate.path,latest);
   }catch{return null;}
  }
+#if DESKTOP
+ // A saved display link alone cannot authorize input. Re-read exactly one
+ // original and check both the live daemon's writer lock and rollout ownership.
+ internal static Catalog? AttachmentCatalog(string thread){
+  Catalog current;lock(gate)current=catalog;
+  var daemon=Daemon();
+  if(!current.available||daemon==null||daemon.Value.key!=current.daemon||!Guid.TryParseExact(thread,"D",out _))return null;
+  var targets=current.candidates.Where(c=>c.conversation.id==thread).Take(2).ToArray();
+  if(targets.Length!=1||!CodexFeed.Owners(Path.Combine(home,"thread-writer-locks",thread+".lock")).Contains(daemon.Value.pid))return null;
+  var fresh=ReloadVerified(targets[0],current.daemon);
+  if(fresh==null)return null;
+  return current with{candidates=current.candidates.Select(c=>ReferenceEquals(c,targets[0])?fresh:c).ToArray()};
+ }
+ internal static bool AttachmentLink(string identity,string daemon,Conversation original){
+  lock(gate)return catalog.daemon==daemon&&bindings.TryGetValue(identity,out var id)&&id==original.id&&
+   Saved.Restore(identity,daemon,[original])?.id==id;
+ }
+ internal static string AttachmentIndex=>Path.Combine(home,"session_index.jsonl");
+ internal static (bool any,bool exact) AttachmentQuestions(ConsoleFrame frame){
+  var questions=Anchors(frame);
+  return (questions.Length!=0,questions.All(a=>!a.folded&&a.prefixes.Count==0));
+ }
+#endif
  // A write additionally needs a current, distinctive visible question that identifies one live original.
  // A clipped current question may have no final answer yet; the previously verified TUI binding is retained.
  internal static bool CorroboratesPhoto(ConsoleFrame frame,string thread){
@@ -233,6 +368,9 @@ internal static class LocalDaemonFeed {
    using var doc=JsonDocument.Parse(value[open.Length..^close.Length]);
    if(doc.RootElement.ValueKind!=JsonValueKind.Array||doc.RootElement.GetArrayLength()!=1)yield break;
    var item=doc.RootElement[0];
+#if DESKTOP
+   if(item.ValueKind!=JsonValueKind.Object)yield break;
+#endif
    if(item.TryGetProperty("question",out var question)&&question.ValueKind==JsonValueKind.String&&item.TryGetProperty("answer",out var answer)&&answer.ValueKind==JsonValueKind.String&&question.GetString() is {Length:>0} q&&answer.GetString() is {Length:>0} a)
     rendered=Normal("> "+q+"\n\n"+a);
   }catch(JsonException){}
@@ -318,13 +456,30 @@ internal static class LocalDaemonFeed {
    // Inspect live writer locks, then verify ownership of the actual rollout too.
    var paths=Directory.EnumerateFiles(root,"rollout-*.jsonl",SearchOption.AllDirectories).Where(p=>Path.GetFileNameWithoutExtension(p) is string n&&n.Length>=36&&ids.Contains(n[^36..])).ToArray();
    var live=new HashSet<string>(StringComparer.OrdinalIgnoreCase);var candidates=new List<Candidate>();
+#if DESKTOP
+   int unavailable=0;
+#endif
    foreach(string path in paths){
     if(!CodexFeed.Owners(path).Contains(daemon.Value.pid))continue;
+#if DESKTOP
+    if(OperatingSystem.IsWindows()){
+     live.Add(path);
+     if(!TryDesktopCatalogRecord(()=>ReadDesktopRecord(path,ids.Contains),out var desktop))unavailable++;
+     if(desktop!=null)candidates.Add(new(path,desktop));
+     continue;
+    }
+#endif
     using(var input=new StreamReader(new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))){using var meta=JsonDocument.Parse(input.ReadLine()??"{}");var payload=meta.RootElement.GetProperty("payload");if(meta.RootElement.Str("type")!="session_meta"||!CodexFeed.InteractiveOrigin(payload)||!ids.Contains(payload.Str("id"))||!Path.GetFileNameWithoutExtension(path).EndsWith(payload.Str("id"),StringComparison.OrdinalIgnoreCase))continue;}
     live.Add(path);var record=records.GetOrAdd(path,_=>new());
     if(record.Read(path) is Conversation c)candidates.Add(new(path,c));
    }
    foreach(string path in records.Keys.Where(p=>!live.Contains(p)).ToArray())records.TryRemove(path,out _);
+#if DESKTOP
+   if(unavailable>0){
+    if(Daemon()?.key==daemon.Value.key){result=new(daemon.Value.key,candidates.ToArray(),false);Diagnostic=$"partial-records:{candidates.Count}/{unavailable}";}
+    return;
+   }
+#endif
    if(Daemon()?.key==daemon.Value.key){result=new(daemon.Value.key,candidates.ToArray(),true);Diagnostic="verified-records:"+candidates.Count;}
   }catch(Exception e){Diagnostic=e.GetType().Name; /* A failed catalog is never published as ready history. */ }
   finally{lock(gate){foreach(string key in bindings.Keys.Where(k=>!Alive(k)).ToArray()){bindings.Remove(key);Saved.Forget(key);}catalog=result;nextRefresh=Environment.TickCount64+2000;refreshing=false;}}

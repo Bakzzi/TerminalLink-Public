@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace TerminalLink;
 internal sealed record BackgroundFrame(int Pid,long Started,ConsoleFrame? Frame);
-internal sealed record BackgroundObservation(DesktopTab Tab,Conversation? Conversation);
+internal sealed record BackgroundObservation(DesktopTab Tab,Conversation? Conversation,ConsoleFrame? Frame=null);
 
 // A single private read-only worker samples inactive consoles. It neither selects
 // a native tab nor opens CONIN$. No per-tab console processes are retained here.
@@ -25,7 +25,12 @@ internal sealed class DesktopBackgroundReader : IDisposable {
    for(int i=0;i<targets.Length;i++){
     string? line=await worker.StandardOutput.ReadLineAsync(timeout.Token).ConfigureAwait(false);if(line==null)throw new IOException("백그라운드 확인 연결이 끊겼습니다.");
     var item=JsonSerializer.Deserialize<BackgroundFrame>(line)??throw new IOException("확인 응답이 없습니다.");
-    if(item.Pid!=targets[i].Pid||item.Started!=targets[i].Started)throw new IOException("확인 대상이 바뀌었습니다.");yield return item;
+    if(item.Pid!=targets[i].Pid||item.Started!=targets[i].Started)throw new IOException("확인 대상이 바뀌었습니다.");
+    // The caller may look up an original after the frame is already delivered.
+    // Only pipe waits count toward a worker timeout.
+    timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+    yield return item;
+    timeout.CancelAfter(TimeSpan.FromSeconds(10));
    }
    complete=true;
   }finally{if(!complete)Dispose();}

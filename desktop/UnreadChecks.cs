@@ -20,6 +20,16 @@ internal static class UnreadChecks {
    restored.MarkDisplayed(later);var restarted=new UnreadReplies(new(path));restarted.Observe(later);check(!restarted.HasUnread,"read replies remain read after app restart");
    restarted.Observe(later with{id="new-thread"});check(restarted.HasUnread,"a different thread has independent read state");
    check(!File.ReadAllText(path).Contains("unread-fixture")&&!File.ReadAllText(path).Contains("Later answer"),"read settings do not contain conversation IDs or message content");
+   string syncPath=Directory.CreateTempSubdirectory("TerminalLinkUnread-").FullName;
+   try{
+    var partner=new AnswerReadStore(syncPath);var synced=new UnreadReplies(new(null,new(syncPath)));
+    synced.Observe(later);check(synced.HasUnread,"unread reply remains blue until this exact answer is read");
+    partner.Mark(later.id,AnswerReadStore.Latest(answer)!);check(synced.HasUnread,"a phone receipt for an older reply cannot clear a newer badge");
+    partner.Mark(later.id,AnswerReadStore.Latest(later)!);check(!synced.HasUnread,"a phone receipt clears the same answer in Desktop without another render");
+    var latest=later with{messages=later.messages.Append(new("assistant","final","PC answer",6)).ToArray()};
+    synced.Observe(latest);synced.MarkDisplayed(latest);
+    check(partner.Contains(latest.id,AnswerReadStore.Latest(latest)),"reading the active answer in Desktop publishes the exact shared receipt");
+   }finally{Directory.Delete(syncPath,true);}
    check(UnreadReplies.Visible(true,false,false,false,true,true)&&!UnreadReplies.Visible(false,false,false,false,true,true)&&!UnreadReplies.Visible(true,true,false,false,true,true)&&!UnreadReplies.Visible(true,false,true,false,true,true)&&!UnreadReplies.Visible(true,false,false,true,true,true)&&!UnreadReplies.Visible(true,false,false,false,true,false)&&!UnreadReplies.Visible(true,false,false,false,false,true),"only the active conversation at the latest reply is acknowledged");
   }finally{if(File.Exists(path))File.Delete(path);}
  }
@@ -31,9 +41,12 @@ public partial class DesktopWindow {
   var remaining=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);int polls=0;Action<BackgroundObservation>? publish=null;
   DemoBackgroundRead=(other,deliver,_)=>{check(other.Contains(second)&&!other.Contains(first),"background monitor receives inactive tabs only");polls++;publish=deliver;return remaining.Task;};
   var waiting=CheckBackground();await CheckBackground();
-  var clock=System.Diagnostics.Stopwatch.StartNew();await Task.Run(()=>publish!(new(second,reply)));
+  second.Rename(second.Target with{Name="⠦ background"});
+  var finished=new ConsoleFrame("⠦ background","Worked for 3s\n\n› Ask Codex to do anything",80,3,2,2,Array.Empty<int>());
+  var clock=System.Diagnostics.Stopwatch.StartNew();await Task.Run(()=>publish!(new(second,reply,finished)));
   await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);UpdateLayout();
   check(second.HasUnread&&!waiting.IsCompleted,$"badge published before slower tabs finish ({clock.ElapsedMilliseconds} ms)");
+  check(second.Name=="background"&&second.Target.Name=="⠦ background","background completion clears the displayed glyph without selecting the tab");
   remaining.SetResult();await waiting;
   check(polls==1&&second.HasUnread&&selected==first&&Messages.ItemsSource==firstRows&&Composer.Text==draft,"inactive reply updates its badge without selecting or rebuilding the active conversation");
   await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);UpdateLayout();
@@ -46,8 +59,8 @@ public partial class DesktopWindow {
   // Exercise the production timer while the selected conversation's refresh is blocked.
   var detected=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
   DemoBackgroundRead=(_,deliver,_)=>{deliver(new(second,reply with{messages=reply.messages.Append(new("assistant","final","Next background reply",101)).ToArray()}));detected.TrySetResult();return Task.CompletedTask;};
-  ticking=true;clock.Restart();unreadTimer.Start();
+  reads.Begin(selectionVersion);clock.Restart();unreadTimer.Start();
   try{await detected.Task.WaitAsync(TimeSpan.FromSeconds(2));await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);UpdateLayout();check(second.HasUnread&&dot?.Visibility==Visibility.Visible&&clock.ElapsedMilliseconds<1750,$"independent timer displays unread reply with selected refresh blocked ({clock.ElapsedMilliseconds} ms)");}
-  finally{unreadTimer.Stop();ticking=false;DemoBackgroundRead=null;}
+  finally{unreadTimer.Stop();reads.End(selectionVersion);DemoBackgroundRead=null;}
  }
 }

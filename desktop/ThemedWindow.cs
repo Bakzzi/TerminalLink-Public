@@ -66,14 +66,89 @@ internal sealed class MessageDialog : ThemedWindow {
 }
 
 internal sealed class FileBoxWindow : ThemedWindow {
- internal FileBoxWindow(SharedFile[] items,Action<Window,SharedFile> save,Action<Window>? clear=null){
-  Title="파일함";Width=580;Height=420;
-  var list=new Wpf.StackPanel{Margin=new(24)};
-  list.Children.Add(new Wpf.TextBlock{Text="임시 파일함",FontSize=20,FontWeight=FontWeights.SemiBold,Margin=new(4,0,4,8)});
-  list.Children.Add(new Wpf.TextBlock{Text="필요한 파일을 선택해서 저장하세요.",Foreground=Brush("#87939A"),Margin=new(4,0,4,20)});
-  foreach(var file in items){var button=DesktopWindow.Button("");button.Margin=new(4);button.Content=new Wpf.TextBlock{Text=file.name+" · 저장",TextWrapping=TextWrapping.Wrap};button.Click+=(_,_)=>save(this,file);list.Children.Add(button);}
-  if(items.Length==0)list.Children.Add(new Wpf.TextBlock{Text="보관 중인 파일이 없습니다.",Foreground=Brush("#A8B2BC"),Margin=new(4,20,4,4)});
-  var clearButton=DesktopWindow.Button("파일함 비우기");clearButton.Margin=new(4,16,4,4);clearButton.IsEnabled=items.Length>0&&clear!=null;clearButton.Click+=(_,_)=>clear?.Invoke(this);list.Children.Add(clearButton);
-  SetBody(new Wpf.ScrollViewer{Content=list,VerticalScrollBarVisibility=Wpf.ScrollBarVisibility.Hidden});
+ internal SharedFile[] Items {get;private set;}
+ internal readonly Wpf.Button PublishButton=DesktopWindow.Button("폴더 올리기"),MoreButton=DesktopWindow.Button("⋯");
+ internal readonly Wpf.MenuItem ClearItem=new(){Header="파일함 비우기"};
+ internal readonly Wpf.StackPanel Rows=new();
+ readonly Wpf.TextBlock status=new(){Margin=new(0,10,0,10),TextWrapping=TextWrapping.Wrap,Foreground=Brush("#CBD8DD"),MinHeight=20};
+ internal FileBoxWindow(SharedFile[] items,Func<Window,SharedFile,Task> save,Action<Window>? clear=null,
+   Func<Window,CancellationToken,Task<SharedFile?>>? publish=null){
+  Items=items.OrderByDescending(file=>file.created).ToArray();
+  Title="파일함";Width=660;Height=455;
+  var content=new Wpf.DockPanel{Margin=new(24)};
+  var header=new Wpf.StackPanel();Wpf.DockPanel.SetDock(header,Wpf.Dock.Top);content.Children.Add(header);
+  var heading=new Wpf.DockPanel();
+  var actions=new Wpf.StackPanel{Orientation=Wpf.Orientation.Horizontal};Wpf.DockPanel.SetDock(actions,Wpf.Dock.Right);heading.Children.Add(actions);
+  PublishButton.Background=Brush("#397B74");PublishButton.Visibility=publish==null?Visibility.Collapsed:Visibility.Visible;
+  PublishButton.ToolTip="선택한 폴더를 ZIP으로 묶어 파일함에 올립니다.";actions.Children.Add(PublishButton);
+  MoreButton.Visibility=clear==null?Visibility.Collapsed:Visibility.Visible;MoreButton.Padding=new(13,8,13,8);MoreButton.ToolTip="파일함 메뉴";
+  AutomationProperties.SetName(MoreButton,"파일함 메뉴");actions.Children.Add(MoreButton);
+  var titles=new Wpf.StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,12,0)};
+  titles.Children.Add(new Wpf.TextBlock{Text="공유 파일함",FontSize=23,FontWeight=FontWeights.SemiBold});
+  titles.Children.Add(new Wpf.TextBlock{Text="파일은 24시간 보관됩니다.",Foreground=Brush("#A8B2BC"),TextWrapping=TextWrapping.Wrap,Margin=new(0,4,0,0)});
+  heading.Children.Add(titles);header.Children.Add(heading);header.Children.Add(status);
+  var menu=new Wpf.ContextMenu{PlacementTarget=MoreButton,Placement=Wpf.Primitives.PlacementMode.Bottom,Background=Brush("#252A2E"),Foreground=Brush("#E9EAED")};
+  ClearItem.Foreground=Brush("#F2B4B4");menu.Items.Add(ClearItem);MoreButton.ContextMenu=menu;
+  MoreButton.Click+=(_,_)=>menu.IsOpen=true;
+  bool saving=false;CancellationTokenSource? ongoing=null;
+  Closing+=(_,e)=>{if(saving)e.Cancel=true;if(ongoing!=null){e.Cancel=true;ongoing.Cancel();}};
+  ClearItem.Click+=(_,_)=>{if(!saving&&ongoing==null&&Items.Length>0)clear?.Invoke(this);};
+  void UpdateActions(){
+   bool busy=saving||ongoing!=null;
+   ClearItem.IsEnabled=Items.Length>0&&clear!=null&&!busy;
+   MoreButton.IsEnabled=ClearItem.IsEnabled;
+   Rows.IsEnabled=!busy;
+   PublishButton.IsEnabled=publish!=null&&!saving;
+  }
+  void Redraw(){
+   Rows.Children.Clear();
+   foreach(var file in Items){
+    var row=new Wpf.DockPanel{LastChildFill=true};
+    var button=DesktopWindow.Button("저장");button.Tag=file;button.MinWidth=70;button.VerticalAlignment=VerticalAlignment.Center;
+    AutomationProperties.SetName(button,file.name+" 저장");Wpf.DockPanel.SetDock(button,Wpf.Dock.Right);row.Children.Add(button);
+    var details=new Wpf.StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,12,0)};
+    details.Children.Add(new Wpf.TextBlock{Text=file.name,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=file.name});
+    details.Children.Add(new Wpf.TextBlock{Text=FileMetadata(file),Foreground=Brush("#A8B2BC"),FontSize=12,Margin=new(0,5,0,0)});
+    row.Children.Add(details);
+    Rows.Children.Add(new Wpf.Border{Child=row,Background=Brush("#23282B"),BorderBrush=Brush("#353B40"),BorderThickness=new(1),
+     CornerRadius=new(8),Padding=new(13,10,9,10),Margin=new(0,0,0,7)});
+    button.Click+=async(_,_)=>{
+     if(saving||ongoing!=null)return;
+     saving=true;button.Content="저장 중…";UpdateActions();
+     try{await save(this,file);}
+     finally{saving=false;button.Content="저장";UpdateActions();}
+    };
+   }
+   if(Items.Length==0)Rows.Children.Add(new Wpf.TextBlock{Text="보관 중인 파일이 없습니다.",Foreground=Brush("#A8B2BC"),Margin=new(4,20,4,4)});
+   UpdateActions();
+  }
+  Redraw();
+  if(publish!=null){
+   PublishButton.Click+=async(_,_)=>{
+    if(ongoing!=null){ongoing.Cancel();return;}
+    if(saving)return;
+    using var cancel=new CancellationTokenSource();ongoing=cancel;
+    PublishButton.Content="올리기 취소";status.Text="폴더를 준비하고 있습니다.";UpdateActions();
+    try{
+     SharedFile? added=await publish(this,cancel.Token);
+     if(added!=null){Items=[added,..Items];status.Text=added.name+" 업로드 완료";}
+     else status.Text="";
+    }catch(OperationCanceledException){status.Text="폴더 올리기를 취소했습니다.";}
+    catch(Exception e){status.Text=DesktopErrorText.Display(e.Message);}
+    finally{ongoing=null;PublishButton.Content="폴더 올리기";Redraw();}
+   };
+  }
+  content.Children.Add(new Wpf.ScrollViewer{Content=Rows,VerticalScrollBarVisibility=Wpf.ScrollBarVisibility.Auto});
+  SetBody(content);
+ }
+ static string FileMetadata(SharedFile file){
+  string size=file.size switch{
+   >=1073741824=>$"{file.size/1073741824.0:0.#} GB",
+   >=1048576=>$"{file.size/1048576.0:0.#} MB",
+   >=1024=>$"{file.size/1024.0:0.#} KB",
+   _=>$"{file.size} B"
+  };
+  try{return size+"  ·  "+DateTimeOffset.FromUnixTimeMilliseconds(file.expires).ToLocalTime().ToString("MM.dd HH:mm")+" 만료";}
+  catch(ArgumentOutOfRangeException){return size;}
  }
 }

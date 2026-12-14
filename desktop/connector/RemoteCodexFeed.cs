@@ -80,6 +80,7 @@ internal static class RemoteCodexFeed {
   readonly Endpoint endpoint;readonly Profile profile;readonly CancellationTokenSource life=new();
   internal volatile Conversation? Latest;internal volatile Binding? Bound;volatile ConsoleFrame? frame;long touched=Environment.TickCount64;SshClient? client;CodexFeed feed=new();
   string path="",tui="",stamp="";long offset;
+  string catalogStamp="";CodexCatalog? catalog;
   Binding? seed;internal Entry(Endpoint endpoint,Profile profile,Binding? seed){this.endpoint=endpoint;this.profile=profile;this.seed=seed;}
   internal void Start()=>_=Task.Run(Loop);
   internal void Touch(ConsoleFrame value){frame=value;Interlocked.Exchange(ref touched,Environment.TickCount64);}
@@ -89,17 +90,20 @@ internal static class RemoteCodexFeed {
     if(client?.IsConnected!=true){client?.Dispose();client=Connect(profile);}
     if(seed is Binding saved){try{Verify(client,saved);seed=null;path=saved.path;tui=saved.tui;stamp=saved.stamp;offset=0;}catch{path=tui=stamp="";offset=0;}}
     var anchors=Anchors(current);
-    string request=JsonSerializer.Serialize(new{connection=endpoint.Connection,anchors,answers=AnswerAnchors(current),path,tui,stamp,offset});
-    using var command=client.CreateCommand("python3 -c "+Quote(Script)+" "+Quote(request));command.CommandTimeout=TimeSpan.FromSeconds(20);
+    string request=JsonSerializer.Serialize(new{connection=endpoint.Connection,anchors,answers=AnswerAnchors(current),path,tui,stamp,offset,catalogStamp});
+    using var command=client.CreateCommand("python3 -c "+Quote(Script)+" "+Quote(request));command.CommandTimeout=TimeSpan.FromSeconds(offset==0?90:20);
     string output=command.Execute();if(command.ExitStatus!=0)throw new IOException("Remote history read failed");
     using var doc=JsonDocument.Parse(output);var result=doc.RootElement;
     if(!result.Bool("available")){Bound=null;Diagnostic=result.Str("reason");Latest=null;path=tui=stamp="";offset=0;feed=new();}
     else{
      string next=result.Str("stamp");long start=(long)result.Num("start");if(next!=stamp||start<offset){feed=new();Latest=null;}
      bool changed=Latest==null;
+     if(result.TryGetProperty("catalog",out var available)){
+      catalog=CodexControls.Transition(catalog,CodexControls.Catalog(available,true));catalogStamp=result.Str("catalogStamp");changed=true;
+     }
      foreach(var record in result.GetProperty("records").EnumerateArray())changed|=feed.AddRecord(Encoding.UTF8.GetBytes(record.GetRawText()));
      seed=null;Diagnostic="record-confirmed";path=result.Str("path");tui=result.Str("tui");stamp=next;offset=(long)result.Num("offset");
-     if(changed){feed.Publish();var chat=feed.Snapshot!;string identity=profile.host+":"+profile.port+":"+profile.user+":"+chat.id;Latest=chat with{id="remote:"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))),source="remote",readOnly=true};}
+     if(changed){feed.Publish();var chat=feed.Snapshot!;string identity=profile.host+":"+profile.port+":"+profile.user+":"+chat.id;Latest=chat with{id="remote:"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))),source="remote",readOnly=true,RemoteCatalog=catalog};}
      var confirmed=new Binding(endpoint,path,tui,stamp,Latest!.id);if(Bound!=confirmed)SaveBinding(confirmed);Bound=confirmed;
     }
    }catch(Exception e)when(!life.IsCancellationRequested){Diagnostic=e.GetType().Name;client?.Dispose();client=null;}
@@ -129,6 +133,24 @@ internal static class RemoteCodexFeed {
  internal const string Script="""
 import os,sys,json,pathlib,re
 request=json.loads(sys.argv[1]); connection=request['connection']; active=[]; writers=set(); answer_evidence=(0,0)
+ignored_record=re.compile(rb'^\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?"type"\s*:\s*(?:"compacted"|"response_item"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:function_call|function_call_output|custom_tool_call|custom_tool_call_output|reasoning)"|"event_msg"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:exec_command_end|agent_reasoning|mcp_tool_call_end)")\s*[,}]')
+context_record=re.compile(rb'^\{\s*(?:"timestamp"\s*:\s*"[^"\\]*"\s*,\s*)?"type"\s*:\s*"turn_context"\s*[,}]')
+def original_items(file,include_model=False):
+    # Recognized tool output may be very large. Read its bytes without allocating
+    # or decoding the entire row. Older layouts still use the normal JSON reader.
+    while True:
+        start=file.tell(); line=file.readline(65536)
+        if not line:return
+        if ignored_record.match(line[:512]) or not include_model and context_record.match(line[:512]):
+            while not line.endswith(b'\n'):
+                line=file.readline(65536)
+                if not line:file.seek(start);return
+            continue
+        if not line.endswith(b'\n'):line+=file.readline()
+        if not line.endswith(b'\n'):file.seek(start);return
+        try:item=json.loads(line)
+        except ValueError:continue
+        if isinstance(item,dict) and isinstance(item.get('payload'),dict):yield item
 def identity(p):
     return p.name+':'+(p/'stat').read_text().rsplit(')',1)[1].split()[19]
 def normal(t):
@@ -207,9 +229,9 @@ if not (len(candidates)==1 and known==candidates[0][0]) and len(explicit)!=1:
         hit=False; prefix_turn=False
         if anchors or answer_groups:
             with open(candidate[0],'rb') as f:
-                for line in f:
+                for item in original_items(f):
                     try:
-                        item=json.loads(line); p=item.get('payload',{})
+                        p=item['payload']
                         if item.get('type')=='response_item' and p.get('type')=='message':
                             if p.get('role')=='user':
                                 text='\n'.join(x.get('text','') for x in p.get('content',[]) if x.get('type')=='input_text')
@@ -232,15 +254,17 @@ if start<0 or os.stat(path).st_size<start:start=0
 records=[]
 with open(path,'rb') as f:
     f.seek(start)
-    while True:
-        begin=f.tell(); line=f.readline()
-        if not line:break
-        if not line.endswith(b'\n'):f.seek(begin);break
-        try:item=json.loads(line)
-        except ValueError:continue
-        p=item.get('payload',{}); kind=item.get('type')
+    for item in original_items(f,include_model=True):
+        p=item['payload']; kind=item.get('type')
         if kind=='session_meta':
             records.append({'type':kind,'payload':{'id':p.get('id','')}})
+        elif kind=='turn_context':
+            model=p.get('model')
+            if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}',model):model=''
+            context={'model':model}
+            effort=p.get('effort')
+            if model and effort in ('none','minimal','low','medium','high','xhigh','ultra','max','persistent'):context['effort']=effort
+            records.append({'type':kind,'payload':context})
         elif kind=='event_msg' and p.get('type')=='token_count' and isinstance(p.get('rate_limits'),dict):
             r=p['rate_limits']; windows={}
             for name in ('primary','secondary'):
@@ -256,6 +280,31 @@ with open(path,'rb') as f:
             # No system instructions, tools, images or credentials from unrelated sources.
             records.append({'type':kind,'payload':{'type':'message','role':p['role'],'phase':p.get('phase',''),'content':[x for x in p.get('content',[]) if x.get('type') in ('input_text','output_text','text')]}})
     end=f.tell()
-print(json.dumps({'available':True,'path':path,'tui':tui,'stamp':stamp,'start':start,'offset':end,'records':records},ensure_ascii=False))
+# Project only available options, after remote process and original ownership checks.
+# Never send prompts, provider credentials, or the cache identity itself.
+extra={}
+try:
+    import hashlib
+    directory=next(part.parent for part in pathlib.Path(path).parents if part.name=='sessions' and part.parent.name=='.codex')
+    cache=directory/'models_cache.json'
+    stat=cache.stat()
+    if cache.is_symlink() or stat.st_uid!=os.getuid() or not 0<stat.st_size<=16777216:raise ValueError()
+    token=str(stat.st_ino)+':'+str(stat.st_mtime_ns)+':'+str(stat.st_size)
+    if token!=request.get('catalogStamp'):
+        data=json.loads(cache.read_bytes())
+        key=data.get('identity')
+        digest=hashlib.sha256(key.encode()).hexdigest().upper() if isinstance(key,str) and 0<len(key)<=512 else ''
+        choices=[]
+        for option in data.get('models',[]):
+            if not isinstance(option,dict) or option.get('visibility')!='list':continue
+            slug=option.get('slug')
+            if not isinstance(slug,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}',slug):continue
+            efforts=[x['effort'] for x in option.get('supported_reasoning_levels',[]) if isinstance(x,dict) and x.get('effort') in ('none','minimal','low','medium','high','xhigh','max','ultra','persistent')]
+            choices.append({'slug':slug,'efforts':efforts[:9]})
+            if len(choices)>=128:break
+        extra={'catalogStamp':token,'catalog':{'identity':digest,'models':choices}}
+except (OSError,ValueError,AttributeError,TypeError,StopIteration,RecursionError):
+    if request.get('catalogStamp'):extra={'catalogStamp':'','catalog':{}}
+print(json.dumps({'available':True,**extra,'path':path,'tui':tui,'stamp':stamp,'start':start,'offset':end,'records':records},ensure_ascii=False))
 """;
 }

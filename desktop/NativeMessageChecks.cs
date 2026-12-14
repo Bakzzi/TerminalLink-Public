@@ -17,15 +17,18 @@ internal static class NativeMessageChecks {
   check(events.Select(e=>e.GetRawText()).SequenceEqual(expected),"terminal and conversation share the identical ordered native command sequence");
   // The API intentionally has no frame/history input: U+00BB, old U+203A,
   // missing cursor, repaint, clipped history and absent records cannot veto it.
-  events.Clear();now=0;live=false;bool failed=false;
-  try{NativeMessageInput.Execute(writer.Send,command);}catch(IOException){failed=true;}
-  check(failed&&events.Count==0,"closed selected native target receives no input");
-  live=true;events.Clear();writer=new(m=>{events.Add(m);live=false;},()=>false,Current,()=>now,ms=>now+=ms);failed=false;
-  try{NativeMessageInput.Execute(writer.Send,command);}catch(IOException){failed=true;}
-  check(failed&&events.Count==1&&events[0].Str("op")=="text","target closure after text never receives Enter or an automatic second send");
-  live=true;int attempts=0;writer=new(_=>{attempts++;throw new IOException("OS write failed");},()=>false,Current,()=>now,ms=>now+=ms);failed=false;
-  try{NativeMessageInput.Execute(writer.Send,command);}catch(IOException){failed=true;}
-  check(failed&&attempts==1,"actual native write failure propagates without acknowledgement or repeat");
+  events.Clear();now=0;live=false;string stage="";
+  try{NativeMessageInput.Execute(writer.Send,command);}catch(NativeMessageInput.DeliveryUnconfirmed error){stage=error.Stage;}
+  check(stage=="PasteUnconfirmed"&&events.Count==0,"closed selected native target receives no input");
+  live=true;events.Clear();writer=new(m=>{events.Add(m);live=false;},()=>false,Current,()=>now,ms=>now+=ms);stage="";
+  try{NativeMessageInput.Execute(writer.Send,command);}catch(NativeMessageInput.DeliveryUnconfirmed error){stage=error.Stage;}
+  check(stage=="SubmitUnconfirmed"&&events.Count==1&&events[0].Str("op")=="text","target closure after text reports submit uncertainty with no Enter or second send");
+  live=true;int attempts=0;writer=new(_=>{attempts++;throw new IOException("OS write failed");},()=>false,Current,()=>now,ms=>now+=ms);stage="";
+  try{NativeMessageInput.Execute(writer.Send,command);}catch(NativeMessageInput.DeliveryUnconfirmed error){stage=error.Stage;}
+  check(stage=="PasteUnconfirmed"&&attempts==1,"a paste write failure may have written partially and never attempts Enter");
+  events.Clear();writer=new(m=>{events.Add(m);if(m.Str("op")=="key")throw new IOException("partial Enter write");},()=>false,Current,()=>now,ms=>now+=ms);stage="";
+  try{NativeMessageInput.Execute(writer.Send,command);}catch(NativeMessageInput.DeliveryUnconfirmed error){stage=error.Stage;}
+  check(stage=="SubmitUnconfirmed"&&events.Count==2&&events[1].Str("key")=="ENTER","an uncertain native Enter is attempted only once");
   string draft="existing native draft: ";int enters=0;
   writer=new(m=>{if(m.Str("op")=="text")draft+=m.Str("text");else enters++;},()=>false,Current,()=>now,ms=>now+=ms);
   NativeMessageInput.Execute(writer.Send,J(new{request="fixture",text="appended"}));
@@ -33,35 +36,64 @@ internal static class NativeMessageChecks {
   now=0;events.Clear();int polls=0;
   writer=new(m=>events.Add(m),()=>++polls<4,Current,()=>now,ms=>now+=ms);
   NativeMessageInput.Execute(writer.Send,command);
-  check(events.Count==2&&polls==4&&now==380,"busy native queue drains before a single Enter without retrying text");
+  check(events.Count==2&&polls==6&&now==380,"busy native queue drains before a single Enter without retrying text");
   check(!NativeMessageInput.Handles("answer")&&!NativeMessageInput.Handles("request"),"notification replies and request decisions retain their separate original-target route");
+  check(ConsoleNative.UsePaste(true,false,0)&&ConsoleNative.UsePaste(false,true,0x200)&&
+   !ConsoleNative.UsePaste(false,true,0)&&!ConsoleNative.UsePaste(false,false,0x200),"SSH and VT Codex use paste framing; classic consoles and ordinary local shells do not");
+  var parts=ConsoleNative.KeyEvents(events[0]);var enter=ConsoleNative.KeyEvents(events[1]);
+  check(parts.Single(e=>e.Key==13&&e.Down==1).Flags==16&&enter.Length==2&&enter[0].Key==13&&enter[0].Down==1&&enter[0].Flags==0&&enter[0].Unicode=='\r'&&enter[1].Down==0,
+   "Only embedded line breaks use Shift. Exactly one plain Enter follows the message");
+  check(!ConsoleNative.HasKeyDown([new(){Type=2,Down=1},new(){Type=4,Down=1},enter[1]])&&ConsoleNative.HasKeyDown(enter),"Mouse, resize and key-up events are not outstanding input");
+  events.Clear();now=0;
+  writer=new(m=>events.Add(m),()=>now<2600,Current,()=>now,ms=>now+=ms);
+  NativeMessageInput.Execute(writer.Send,command);
+  check(events.Count==2&&now==2950,"A queue held over the old two-second deadline still drains before Enter");
+  foreach(int stall in new[]{1,2}){
+   events.Clear();now=0;stage="";
+   writer=new(m=>events.Add(m),()=>events.Count==stall,Current,()=>now,ms=>now+=ms);
+   try{NativeMessageInput.Execute(writer.Send,command);}catch(NativeMessageInput.DeliveryUnconfirmed error){stage=error.Stage;}
+   check(stage=="SubmitUnconfirmed"&&events.Count==stall&&now<=4350,"Stalled text or Enter produces uncertainty without repeating input");
+  }
+  events.Clear();now=0;stage="";
+  writer=new(m=>events.Add(m),()=>false,Current,()=>now,ms=>now+=ms);
+  try{NativeMessageInput.Execute(m=>writer.Send(m,()=>{if(now>0)throw new IOException("SSH exited");}),command,true);}catch(NativeMessageInput.DeliveryUnconfirmed error){stage=error.Stage;}
+  check(events.Count==1&&stage=="SubmitUnconfirmed","If the receiver exits during settlement Enter never reaches its parent shell");
   // The remote reader can process text + Enter together despite the local gap.
   // Exercise actual native paste records and the receiver's burst/paste boundary.
   foreach(string text in new[]{"한글 message", "  first\nsecond 🐱\n", new string('a',4096)}){
    events.Clear();now=0;writer=new(m=>events.Add(m),()=>false,Current,()=>now,ms=>now+=ms);
    NativeMessageInput.Execute(writer.Send,J(new{request="remote-fixture",text}),remote:true);
    check(events.Count==2&&events[0].Bool("bracketedPaste")&&events[1].Str("key")=="ENTER","SSH uses explicit paste and exactly one submit for "+text.Length+" characters");
-   var records=ConsoleNative.RemotePasteEvents(events[0].Str("text"));
+   var records=ConsoleNative.KeyEvents(events[0]);
    string wire=new(records.Select(r=>r.Unicode).ToArray());
    check(records.All(r=>r.Type==1&&r.Down==1&&r.Repeat==1)&&wire=="\x1b[200~"+text+"\x1b[201~","native SSH records preserve Unicode/whitespace/newlines inside paste boundaries");
    var delayed=new DelayedPasteReceiver();delayed.Receive(text+"\r");
    check(delayed.Submitted==null&&delayed.Draft==text+"\n","coalesced unframed input reproduces text stranded in the remote draft");
-   delayed=new();delayed.Receive(wire+"\r");
-   check(delayed.Submitted==text&&delayed.Draft=="","coalesced framed input submits once instead of absorbing Enter into the draft");
+   string packet=wire+new string(ConsoleNative.KeyEvents(events[1]).Where(e=>e.Down==1).Select(e=>e.Unicode).ToArray());
+   foreach(int width in new[]{1,5,32,packet.Length}){
+    delayed=new();
+    for(int i=0;i<packet.Length;i+=width)delayed.Receive(packet.Substring(i,Math.Min(width,packet.Length-i)));
+    check(delayed.Submitted==text&&delayed.Draft==""&&delayed.Submits==1,"coalesced and fragmented input submits exactly once");
+   }
   }
   bool rejected=false;try{ConsoleNative.RemotePasteEvents("escape\x1b[201~");}catch(IOException){rejected=true;}
   check(rejected,"user text cannot inject a paste terminator or another control sequence");
  }
- // Minimal model of the paste-burst boundary, not a full Codex/SSH integration
- // test. Codex: codex-rs/tui/src/bottom_pane/paste_burst.rs (120 ms window,
- // clear_after_explicit_paste). Deliver the delayed packet in one read.
+ // Synthetic VT receiver. All chunks arrive within one burst, including the
+ // final Enter. Explicit paste clears the burst even for split delimiters.
  sealed class DelayedPasteReceiver {
-  internal string Draft="";internal string? Submitted;
-  internal void Receive(string wire){
-   if(wire.StartsWith("\x1b[200~",StringComparison.Ordinal)){
-    int end=wire.IndexOf("\x1b[201~",StringComparison.Ordinal);Draft+=wire[6..end];
-    if(wire[(end+6)..]=="\r"){Submitted=Draft;Draft="";}
-   }else Draft+=wire.Replace('\r','\n');
+  internal string Draft="";internal string? Submitted;internal int Submits;
+  bool pasted,burst;string escape="";
+  internal void Receive(string chunk){
+   foreach(char c in chunk){
+    if(escape.Length!=0||c=='\x1b'){
+     escape+=c;
+     if(escape=="\x1b[200~"){pasted=true;escape="";}
+     else if(escape=="\x1b[201~"){pasted=burst=false;escape="";}
+    }else if(c=='\r'&&!pasted){
+     if(burst)Draft+="\n";else{Submitted=Draft;Submits++;Draft="";}
+    }else{Draft+=c;burst=!pasted;}
+   }
   }
  }
 }

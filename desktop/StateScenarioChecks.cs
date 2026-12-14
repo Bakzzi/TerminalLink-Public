@@ -1,7 +1,11 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
 namespace TerminalLink;
 
 internal static class StateScenarioChecks {
  internal static void Run(Action<bool,string> check) {
+  CheckConsoleInput(check);
   for(int seed=0;seed<32;seed++) {
    var random=new Random(seed);var frame=new ConsoleFrame("synthetic","",80,25,0,0,Array.Empty<int>());
    var tabs=Enumerable.Range(0,8).Select(i=>new DesktopTab(new(new(0,0,"synthetic","WindowsTerminal"),i+1,i+1,"Tab "+i))).ToArray();
@@ -18,5 +22,24 @@ internal static class StateScenarioChecks {
     check(tabs.Select((t,i)=>ReferenceEquals(t.Messages[0],rows[i])).All(v=>v),"tab-switch-order-preserves-all-completed-row-instances");
    }
   }
+ }
+ static void CheckConsoleInput(Action<bool,string> check){
+  static JsonElement Packet(string text)=>JsonSerializer.SerializeToElement(new{op="notificationInput",kind="nativeMessage",request="fixture",text});
+  string text=new('한',4096);
+  check(NativeMessageInput.ValidateText(text)==text&&ConsoleBridge.InputLine(Packet(text)).Length<ConsoleNative.InputLineLimit,
+   "maximum supported Korean input fits the native pipe limit");
+  bool tooLong=false;try{NativeMessageInput.ValidateText(text+"글");}catch(IOException){tooLong=true;}
+  check(tooLong,"over-length chat input is rejected before opening a console connection");
+  bool tooLarge=false;try{ConsoleBridge.InputLine(Packet(new string('한',5600)));}catch(IOException){tooLarge=true;}
+  check(tooLarge,"an escaped oversized command is rejected before writing to the console worker");
+
+  var pending=new ConcurrentDictionary<string,TaskCompletionSource<JsonElement>>();
+  var missing=new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+  var receipt=new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+  pending["missing"]=missing;
+  receipt.SetResult(Packet("previous matched result"));
+  ConsoleBridge.CompleteClosed(pending);ConsoleBridge.CompleteClosed(pending);
+  check(pending.IsEmpty&&missing.Task.Exception?.GetBaseException() is UnconfirmedConsoleInputException&&receipt.Task.IsCompletedSuccessfully,
+   "an EOF promptly releases pending operations as unconfirmed and leaves earlier results intact");
  }
 }

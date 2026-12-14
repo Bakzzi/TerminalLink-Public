@@ -93,6 +93,28 @@ with tempfile.TemporaryDirectory(prefix='terminallink-remote-fixture-') as temp:
     record.write_text(record.read_text()+json.dumps(usage)+'\n',encoding='utf-8')
     weekly=f.run(offset=delta['offset'], **saved)['records'][0]
     check(weekly['timestamp']==usage['timestamp'] and weekly['payload']['rate_limits']['primary']['used_percent']==42 and 'credits' not in weekly['payload']['rate_limits'], 'Remote weekly usage retains timestamp and percentage without forwarding credit details')
+    large = Fixture(base / 'large-tool-record')
+    tool_row = {'timestamp':'2026-12-13T00:00:00Z','type':'response_item',
+                'payload':{'type':'function_call_output','output':'#' * (3 * 65536)}}
+    log = large.record('large-tool-record', [tool_row,message('user',QUESTION),message('assistant',ANSWER)])
+    original_loads = json.loads
+    def guard_tool_decode(value, *args, **kwargs):
+        if isinstance(value, bytes) and b'"function_call_output"' in value:
+            raise AssertionError('Unrelated tool output was decoded')
+        return original_loads(value, *args, **kwargs)
+    with patch('json.loads', side_effect=guard_tool_decode):
+        verified = large.run(anchors=[QUESTION],answers=[])
+        check(verified['available'] and len(verified['records'])==3, 'Remote matching and full rendering advance across a large tool row without decoding it')
+        saved_large = {key:verified[key] for key in ('path','tui','stamp')}
+        tail = json.dumps(tool_row).encode('utf-8')
+        with log.open('ab') as output:
+            output.write(tail)
+        unfinished = large.run(offset=verified['offset'],answers=[],**saved_large)
+        check(unfinished['offset']==verified['offset'] and not unfinished['records'], 'A partial large tool row does not advance the remote offset')
+        with log.open('ab') as output:
+            output.write(b'\n'+json.dumps(message('user','Next retained message')).encode('utf-8')+b'\n')
+        appended = large.run(offset=unfinished['offset'],answers=[],**saved_large)
+        check(len(appended['records'])==1 and appended['offset']==log.stat().st_size, 'Finishing the tool row preserves the next complete remote message')
     check(not f.run(answers=[['Generic answer']])['available'], 'Short generic answer cannot identify a conversation')
     check(not f.run(answers=[['x' * 200]])['available'], 'Long unrelated output cannot identify a conversation')
     check(not f.run(anchors=['A different complete question'])['available'], 'Answer evidence cannot override a conflicting visible question')

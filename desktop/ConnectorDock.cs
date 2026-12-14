@@ -133,11 +133,18 @@ internal sealed class ConnectorDockLease {
  internal Task Detach(bool background=false){if(detaching?.IsFaulted==true)detaching=null;return detaching??=DetachCore(background);}
  async Task DetachCore(bool background){
   if(detached)return;
-  try{if(background){await guard.StandardInput.WriteLineAsync("background");await guard.StandardInput.FlushAsync();}guard.StandardInput.Close();await guard.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));}catch(TimeoutException){}catch(InvalidOperationException){}
+  try{if(background&&!guard.HasExited){await guard.StandardInput.WriteLineAsync("background");await guard.StandardInput.FlushAsync();}}
+  catch(Exception e)when(e is IOException or InvalidOperationException){}
+  try{guard.StandardInput.Close();await guard.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));}
+  catch(Exception e)when(e is IOException or TimeoutException or InvalidOperationException){}
   await Task.Run(()=>ConnectorNative.Restore(state,background));
-  if(ConnectorNative.Same(Target)&&ConnectorNative.GetParent(new(Target.Handle))!=IntPtr.Zero)throw new IOException("연결 창 복구를 기다리고 있습니다. 잠시 뒤 앱을 닫아 주세요.");
+  if(ConnectorNative.Same(Target)&&ConnectorNative.GetProp(new(Target.Handle),ConnectorNative.Marker)==new IntPtr(state.Owner))throw new IOException("연결 창 복구를 기다리고 있습니다. 잠시 뒤 앱을 닫아 주세요.");
   detached=true;guard.Dispose();
-  if(!Target.Fixture)try{File.Delete(Journal);}catch(IOException){}
+  if(!Target.Fixture)try{File.Delete(Journal);}catch(IOException){}catch(UnauthorizedAccessException){}
+ }
+ internal Task StopGuardForCheck(){
+  if(!Target.Fixture)throw new InvalidOperationException("Synthetic connector required.");
+  guard.Kill();return guard.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
  }
 }
 

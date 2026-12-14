@@ -48,14 +48,14 @@ public partial class DesktopWindow {
    var q=new QueuedQuestion("request-fixture","A synthetic question",new[]{"One","Two"});
    second.Accept(first.Frame!,new("other-thread",new[]{new ConversationMessage("user","","Other tab",1)},false,new[]{q}));tabs.Add(second);Tabs.SelectedItem=second;RenderState();
    Check(NoticeBar.Visibility==Visibility.Collapsed&&first.Draft=="Keep my unsent draft","switching tabs does not carry another tab error or change its draft");
-   using var cleanup=new PopupCleanup();int replies=0;
-   var popup=new RequestWindow(second,q,(_,_)=>{replies++;return Task.FromException(new IOException(raw));}){Owner=this,ShowActivated=false,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.Manual,Left=-4000,Top=-4000};cleanup.Window=popup;
-   popup.Show();await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);popup.Draft.Text="Keep my request answer";await popup.Submit();popup.UpdateLayout();
-   Check(replies==1&&popup.Draft.IsEnabled&&popup.SendButton.IsEnabled&&popup.Draft.Text=="Keep my request answer"&&popup.Status.Text==DesktopErrorText.RemoteTimeout,"request reply errors preserve the answer and use safe status text");
-   Check(popup.Status.ActualHeight<100,"request error does not become a command-sized content block");
+   int replies=0;
+   DemoAnswer=(_,_,_,_)=>{replies++;return Task.FromException(new IOException(raw));};
+   var card=RequestStack.Children.OfType<RequestCard>().Single();
+   await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);card.Draft.Text="Keep my request answer";await card.Submit();card.UpdateLayout();
+   Check(replies==1&&!card.Draft.IsReadOnly&&card.SendButton.IsEnabled&&card.Draft.Text=="Keep my request answer"&&card.Status.Text==DesktopErrorText.RemoteTimeout,"inline request errors preserve the answer and use safe status text");
+   Check(card.Status.ActualHeight<100,"request error does not become a command-sized content block");
    PhoneStatus(raw);Check(PhoneLinkMessage.Text==DesktopErrorText.RemoteTimeout,"phone-link errors use the same display boundary");
   }catch(Exception e){passed.Add("FAIL "+e);Environment.ExitCode=1;}
   finally{File.WriteAllLines(Path.Combine(AppContext.BaseDirectory,"desktop-error-checks.txt"),passed);Close();}
  }
- sealed class PopupCleanup : IDisposable {internal Window? Window;public void Dispose()=>Window?.Close();}
 }

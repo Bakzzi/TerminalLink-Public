@@ -14,7 +14,7 @@ internal sealed record SshProfile(string host,int port,string user,string passwo
 internal sealed record FileSpec(int index,string name,long size,string sha256);
 internal sealed record UploadRequest(int version,string id,long created,FileSpec[] files);
 internal sealed record Receipt(bool ok,string request,SharedFile[] files);
-internal sealed record Journal(string manifest,long started,SharedFile?[] files);
+internal sealed record Journal(string manifest,long started,SharedFile?[] files,string?[]? reserved=null);
 internal sealed record Settings(string[] profiles);
 
 internal static class Bridge {
@@ -77,30 +77,42 @@ internal static class Bridge {
   if(found!=actual||actual.name!=expected.name||actual.size!=expected.size||actual.sha256!=expected.sha256||actual.expires!=actual.created+86400000)throw new IOException("Published metadata mismatch");
   using var input=File.OpenRead(store.Data(actual.id));if(Convert.ToHexString(SHA256.HashData(input))!=expected.sha256)throw new IOException("Published content mismatch");
  }
- // Reconcile the narrow publish-before-journal crash window from durable PC metadata.
- internal static SharedFile? Recover(SharedFiles store,FileSpec f,long since){
-  var matches=store.List().Where(x=>x.created>=since&&x.name==f.name&&x.size==f.size&&x.sha256==f.sha256).ToArray();
-  if(matches.Length>1)throw new IOException("Ambiguous publication recovery; not republished");
-  if(matches.Length==0)return null;VerifyCopy(store,matches[0],f);return matches[0];
- }
  internal static Receipt Import(UploadRequest r,string manifestHash,string journalPath,SharedFiles store,string staging,Action<FileSpec,string> download,Func<bool> cancelled){
   Validate(r,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
   Journal j;
   if(File.Exists(journalPath)){
    j=JsonSerializer.Deserialize<Journal>(File.ReadAllText(journalPath),Json)??throw new IOException("Invalid publication journal");
-   if(j.manifest!=manifestHash||j.files.Length!=r.files.Length)throw new IOException("Request changed after publication began");
-  }else{j=new(manifestHash,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),new SharedFile?[r.files.Length]);Atomic(journalPath,j);}
+   if(j.manifest!=manifestHash||j.files?.Length!=r.files.Length)throw new IOException("Request changed after publication began");
+  }else j=new(manifestHash,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),new SharedFile?[r.files.Length],new string?[r.files.Length]);
+  var reserved=j.reserved;
+  if(reserved==null){
+   reserved=j.files.Select(x=>x?.id).ToArray();
+   int next=Array.IndexOf(reserved,null);
+   if(next>=0){
+    var pending=r.files[next];
+    if(store.List().Any(x=>!reserved.Contains(x.id)&&x.created>=j.started&&x.name==pending.name&&x.size==pending.size&&x.sha256==pending.sha256))
+     throw new IOException("Legacy publication cannot be verified automatically");
+   }
+   j=j with{reserved=reserved};Atomic(journalPath,j);
+  }
+  var ids=reserved.OfType<string>().ToArray();
+  if(reserved.Length!=r.files.Length||ids.Any(id=>!Id(id))||ids.Distinct(StringComparer.Ordinal).Count()!=ids.Length)
+   throw new IOException("Invalid publication reservations");
   for(int i=0;i<r.files.Length;i++){
    if(cancelled())throw new IOException("Upload was cancelled");
-   var f=r.files[i];var previous=j.files[i];
-   if(previous!=null){VerifyCopy(store,previous,f);continue;}
-   var recovered=Recover(store,f,j.started);
+   var f=r.files[i];var previous=j.files[i];string? id=reserved[i];
+   if(previous!=null){
+    if(previous.id!=id)throw new IOException("Journal publication does not match its reservation");
+    VerifyCopy(store,previous,f);continue;
+   }
+   if(id==null){id=Guid.NewGuid().ToString("N");reserved[i]=id;Atomic(journalPath,j);}
+   var recovered=store.Find(id);
    if(recovered==null){
     string folder=Path.Combine(staging,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);string file=Path.Combine(folder,f.name);
-    try{download(f,file);using(var input=File.OpenRead(file)){if(input.Length!=f.size||Convert.ToHexString(SHA256.HashData(input))!=f.sha256)throw new IOException("Staged copy verification failed");}if(cancelled())throw new IOException("Upload was cancelled");recovered=store.Publish(file);VerifyCopy(store,recovered,f);}
+    try{download(f,file);using(var input=File.OpenRead(file)){if(input.Length!=f.size||Convert.ToHexString(SHA256.HashData(input))!=f.sha256)throw new IOException("Staged copy verification failed");}if(cancelled())throw new IOException("Upload was cancelled");recovered=store.Publish(file,id);}
     finally{if(File.Exists(file))File.Delete(file);Directory.Delete(folder,false);}
    }
-   j.files[i]=recovered;Atomic(journalPath,j);
+   VerifyCopy(store,recovered,f);j.files[i]=recovered;Atomic(journalPath,j);
   }
   return new(true,r.id,j.files.Select(x=>x!).ToArray());
  }
@@ -114,18 +126,25 @@ internal static class Bridge {
   string temp=dir+"/.pc-"+Guid.NewGuid().ToString("N");
   try{using(var stream=c.Open(temp,FileMode.CreateNew,FileAccess.Write)){c.ChangePermissions(temp,600);JsonSerializer.Serialize(stream,value);}c.RenameFile(temp,dir+"/"+name,true);}finally{if(c.Exists(temp))c.DeleteFile(temp);}
  }
- internal static int Pass(SftpClient c,SshProfile profile){
+ internal static IEnumerable<string> QueueBatch(IEnumerable<string> entries,string after){
+  var ids=entries.Where(Id).Order(StringComparer.Ordinal).ToArray();
+  int index=Array.BinarySearch(ids,after,StringComparer.Ordinal);
+  int start=index>=0?index+1:~index;
+  return ids.Skip(start).Concat(ids.Take(start)).Take(32);
+ }
+ internal static int Pass(SftpClient c,SshProfile profile,string after="",Action<string>? advance=null){
   string home=c.WorkingDirectory.TrimEnd('/'),baseDir=home+"/.local/share/terminallink-filebox-v1",queue=baseDir+"/outbox";
   int uid=c.GetAttributes(home).UserId;Child(c,home+"/.local/share","terminallink-filebox-v1",true,uid);Child(c,baseDir,"outbox",true,uid);
   int completed=0;var store=new SharedFiles();
-  foreach(var entry in c.ListDirectory(queue).Where(x=>Id(x.Name)).Take(32)){
-   string dir=queue+"/"+entry.Name;
+  foreach(string entry in QueueBatch(c.ListDirectory(queue).Select(x=>x.Name),after)){
+   advance?.Invoke(entry);
+   string dir=queue+"/"+entry;
    try{
-    Child(c,queue,entry.Name,true,uid);
+    Child(c,queue,entry,true,uid);
     if(c.Exists(dir+"/receipt.json")||c.Exists(dir+"/cancel.json"))continue;
     Child(c,dir,"manifest.json",false,uid);byte[] bytes=Small(c,dir+"/manifest.json");
     var r=JsonSerializer.Deserialize<UploadRequest>(bytes,Json)??throw new IOException("Invalid manifest");
-    if(r.id!=entry.Name)throw new IOException("Request identity mismatch");Validate(r,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    if(r.id!=entry)throw new IOException("Request identity mismatch");Validate(r,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     string journal=Path.Combine(Root,"receipts",profile.Key,r.id+".json");
     Receipt receipt=Import(r,Hash(bytes),journal,store,Path.Combine(Root,"staging"),(f,path)=>{
      string remote=f.index+".bin";var attrs=Child(c,dir,remote,false,uid);if(attrs.Length!=f.size)throw new IOException("Snapshot size mismatch");
@@ -134,7 +153,7 @@ internal static class Bridge {
     RemoteJson(c,dir,"receipt.json",receipt);completed++;
    }catch(Exception e)when(e is IOException or JsonException or InvalidOperationException){
     // Retryable failures never produce a success receipt; keep other queued requests working.
-    Atomic(Path.Combine(Root,"last-error.json"),new{time=DateTimeOffset.UtcNow,request=entry.Name,error=e.GetType().Name,message=e is IOException?e.Message:"Invalid upload metadata"});
+    Atomic(Path.Combine(Root,"last-error.json"),new{time=DateTimeOffset.UtcNow,request=entry,error=e.GetType().Name,message=e is IOException?e.Message:"Invalid upload metadata"});
    }
   }
   return completed;
@@ -144,12 +163,15 @@ internal static class Bridge {
   using var stop=new EventWaitHandle(false,EventResetMode.ManualReset,"Local\\TerminalLinkFileBoxBridgeStop-v1");stop.Reset();
   var settings=JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsFile),Json)??throw new IOException("Run remote setup first");
   var profiles=Profiles().Where(p=>settings.profiles.Contains(p.Key,StringComparer.Ordinal)).ToArray();if(profiles.Length==0)throw new IOException("Registered SSH profile changed; setup is required");
+  string version=typeof(Bridge).Assembly.GetName().Version!.ToString(3);
   var clients=new Dictionary<string,SftpClient>();
+  var positions=new Dictionary<string,string>(StringComparer.Ordinal);
   try{do{
    foreach(var p in profiles)try{
     if(!clients.TryGetValue(p.Key,out var c)||!c.IsConnected){c?.Dispose();clients[p.Key]=c=Connect(p);}
-    int n=Pass(c,p);Atomic(Path.Combine(Root,"status.json"),new{connected=true,checkedAt=DateTimeOffset.UtcNow,completed=n,version="0.1.0"});
-   }catch(Exception){if(clients.Remove(p.Key,out var c))c.Dispose();Atomic(Path.Combine(Root,"status.json"),new{connected=false,checkedAt=DateTimeOffset.UtcNow,message="SSH connection unavailable; queued uploads remain pending"});if(once)throw;}
+    int n=Pass(c,p,positions.GetValueOrDefault(p.Key,""),entry=>positions[p.Key]=entry);
+    Atomic(Path.Combine(Root,"status.json"),new{connected=true,checkedAt=DateTimeOffset.UtcNow,completed=n,version});
+   }catch(Exception){if(clients.Remove(p.Key,out var c))c.Dispose();Atomic(Path.Combine(Root,"status.json"),new{connected=false,checkedAt=DateTimeOffset.UtcNow,version,message="SSH connection unavailable; queued uploads remain pending"});if(once)throw;}
    if(!once&&stop.WaitOne(5000))break;
   }while(!once);}finally{foreach(var c in clients.Values)c.Dispose();}
  }
