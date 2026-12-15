@@ -4,7 +4,7 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>TerminalLink-Desktop</AssemblyName><Version>0.1.76</Version>
+    <AssemblyName>TerminalLink-Desktop</AssemblyName><Version>0.1.77</Version>
     <ApplicationIcon>assets/TerminalLink.ico</ApplicationIcon>
     <ApplicationManifest>../host/app.manifest</ApplicationManifest>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

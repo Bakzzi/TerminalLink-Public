@@ -94,6 +94,40 @@ internal static class AutomaticUpdates {
   VerifyBundle(bundle,p.release);
   try{ApplyPrepared(p,target,prepared,backup,bundle);}finally{RemovePrepared(prepared);}
  }
+ // A reader can reopen the executable between an exclusive probe and the
+ // rename. Retry the actual operation only for transient Windows file locks.
+ static void WhileLocked(Action attempt){
+  var timer=Stopwatch.StartNew();
+  while(true){
+   try{attempt();return;}
+   catch(IOException e)when((e.HResult&0xffff) is 32 or 33 or 1224 && timer.ElapsedMilliseconds<5000){Thread.Sleep(100);}
+  }
+ }
+#if AUTOUPDATE_TEST
+ internal static Action? BeforeRename;
+#endif
+ internal static void Swap(string incoming,string target,string expected,string replacement,string? cancelled){
+  WhileLocked(()=>{
+   NoLinks(incoming);NoLinks(target);
+   // Recheck both sides on every attempt. Never replace a different install
+   // or a source that changed while we waited.
+   using(var current=new FileStream(target,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+    if(Convert.ToHexString(SHA256.HashData(current))!=expected)throw new IOException("Installed executable changed");
+   }
+   if(Hash(incoming)!=replacement)throw new IOException("Prepared executable changed");
+   if(cancelled!=null&&File.Exists(cancelled))throw new IOException("Update cancelled while application was busy");
+#if AUTOUPDATE_TEST
+   BeforeRename?.Invoke();
+#endif
+   try{File.Move(incoming,target,true);}
+   catch(UnauthorizedAccessException){
+    // Windows can report access denied for a rename while another handle
+    // denies deletion. Only retry if an exclusive open confirms a lock.
+    using var probe=new FileStream(target,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+    throw;
+   }
+  });
+ }
  static void ApplyPrepared(Plan p,string target,string prepared,string backup,string bundle){
   string ticket=p.ticket;
   Extract(bundle,prepared,Exe);
@@ -102,13 +136,20 @@ internal static class AutomaticUpdates {
   // Native console workers can finish shortly after their UI exits. Never kill them.
   var deadline=DateTime.UtcNow.AddSeconds(45);while(true)try{using var exclusive=new FileStream(target,FileMode.Open,FileAccess.ReadWrite,FileShare.None);break;}catch(IOException)when(DateTime.UtcNow<deadline){Thread.Sleep(250);}
   if(File.Exists(Path.Combine(Root,ticket+".cancelled")))throw new IOException("Update cancelled while application was busy");
-  if(Hash(target)!=p.previousHash)throw new IOException("Installed executable changed before replacement");
+  string incomingHash=Hash(incoming);bool replaced=false;
   string pending=Path.Combine(Root,"resume-pending.json"),resume=Path.Combine(Root,"resume.json");
   NoLinks(pending);NoLinks(resume);
   Process? next=null;
   try{
   File.WriteAllText(Path.Combine(Root,p.release.sha256+".attempted"),ticket);
-  File.Copy(target,backup,true);File.Move(incoming,target,true);
+  WhileLocked(()=>{
+   NoLinks(target);NoLinks(backup);
+   if(Hash(target)!=p.previousHash)throw new IOException("Installed executable changed before replacement");
+   File.Copy(target,backup,true);
+   if(Hash(backup)!=p.previousHash)throw new IOException("Backup verification failed");
+  });
+  Swap(incoming,target,p.previousHash,incomingHash,Path.Combine(Root,ticket+".cancelled"));
+  replaced=true;
   foreach(var f in Directory.EnumerateFiles(prepared,"*",SearchOption.AllDirectories)){string relative=Path.GetRelativePath(prepared,f);if(relative==Exe)continue;string dest=Path.Combine(Install,relative);NoLinks(dest);Directory.CreateDirectory(Path.GetDirectoryName(dest)!);File.Copy(f,dest,true);}
   // The replacement consumes resume.json before confirming health. Keep its
   // original launch state available for the predecessor until then.
@@ -120,7 +161,12 @@ internal static class AutomaticUpdates {
    File.WriteAllText(Path.Combine(Root,"last-result.json"),JsonSerializer.Serialize(new{ok=true,version=p.release.version,sha256=p.release.sha256,commit=p.release.commit}));
    try{File.Delete(pending);}catch(IOException){}catch(UnauthorizedAccessException){}
   }catch{
-   if((next==null||next.HasExited)&&File.Exists(backup)&&Hash(backup)==p.previousHash)File.Copy(backup,target,true);
+   if(replaced&&(next==null||next.HasExited)){
+    // Restore by verified rename, not by truncating the installed file.
+    NoLinks(incoming);NoLinks(backup);
+    WhileLocked(()=>File.Copy(backup,incoming,true));
+    Swap(incoming,target,incomingHash,p.previousHash,null);
+   }
    // Handle calls Recover after recording failure. Recover restores the saved
    // state before it launches the predecessor, once.
    throw;

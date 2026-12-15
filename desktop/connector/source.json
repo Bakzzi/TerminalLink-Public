@@ -4,7 +4,7 @@
                   {
                       "source": "host/AutomaticUpdates.cs",
                       "path": "desktop/AutomaticUpdates.cs",
-                      "sha256": "cab036da093e9e3a21283b6f172edd09e4387f2e1a12eca30b4051303abc1581",
+                      "sha256": "992c5780a680d92ada75afc5820aba9c5e8e73ca2e16a683b4fd408daa270cea",
                       "sourceCommit": "fde026911ce40fcad669a8fac15a3f956a9d0b26",
                       "upstreamSha256": "cf294f5fb4174bd4699d70f13976edd4e4d366ee9eb38115baffd9e01debc1ff",
                       "desktopPatch": "Desktop waits for the actual asynchronous close decision. A cancelled attempt exits and can retry without spawning a duplicate worker."

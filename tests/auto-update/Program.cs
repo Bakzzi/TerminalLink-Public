@@ -31,6 +31,36 @@ class Fixture {
   Reject(()=>AutomaticUpdates.VerifyBundle(zip,release));
   Reject(()=>AutomaticUpdates.CheckSpace(zip,1,0));
   AutomaticUpdates.CheckSpace(zip,1,long.MaxValue);Check(true);
+  string target=Path.Combine(root,"installed.tmp"),incoming=Path.Combine(root,"prepared.tmp"),cancelled=Path.Combine(root,"cancelled");
+  File.WriteAllText(target,"prior");File.WriteAllText(incoming,"next");
+  string oldHash=AutomaticUpdates.Hash(target),newHash=AutomaticUpdates.Hash(incoming);
+  void Swap()=>AutomaticUpdates.Swap(incoming,target,oldHash,newHash,cancelled);
+  File.WriteAllText(cancelled,"stop");Reject(Swap);File.Delete(cancelled);
+  File.WriteAllText(incoming,"other");Reject(Swap);File.WriteAllText(incoming,"next");
+  File.WriteAllText(target,"other");Reject(Swap);Check(File.ReadAllText(target)=="other");File.WriteAllText(target,"prior");
+  using(var held=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.Read)){
+   var releaseLock=Task.Run(async()=>{await Task.Delay(620);held.Dispose();});
+   Swap();releaseLock.GetAwaiter().GetResult();
+  }
+  Check(AutomaticUpdates.Hash(target)==newHash&&!File.Exists(incoming));
+  File.WriteAllText(incoming,"prior");
+  using(var held=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.Read)){
+   var changed=Task.Run(async()=>{await Task.Delay(250);File.WriteAllText(cancelled,"stop");held.Dispose();});
+   Reject(()=>AutomaticUpdates.Swap(incoming,target,newHash,oldHash,cancelled));
+   changed.GetAwaiter().GetResult();
+  }
+  Check(AutomaticUpdates.Hash(target)==newHash&&AutomaticUpdates.Hash(incoming)==oldHash);
+  AutomaticUpdates.Swap(incoming,target,newHash,oldHash,null);
+  Check(AutomaticUpdates.Hash(target)==oldHash);
+  File.WriteAllText(incoming,"next");File.Delete(cancelled);
+  Task? releaseRename=null;
+  AutomaticUpdates.BeforeRename=()=>{
+   AutomaticUpdates.BeforeRename=null;
+   var reader=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.Read);
+   releaseRename=Task.Run(async()=>{await Task.Delay(620);reader.Dispose();});
+  };
+  Swap();releaseRename!.GetAwaiter().GetResult();
+  Check(AutomaticUpdates.Hash(target)==newHash&&!File.Exists(incoming));
   File.WriteAllText(Path.Combine(root,"unit-result.txt"),"PASS "+count+" update policy checks");
  }
 }
