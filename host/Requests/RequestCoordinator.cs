@@ -36,8 +36,9 @@ internal sealed class RequestCoordinator {
     }
     internal static string NotificationText(RequestView request) => request.Definition.Questions.Any(q => q.Secret)
         ? "비공개 답변이 필요한 요청이 있습니다. 앱에서 확인하세요." : string.Join("\n", request.Definition.Questions.Select(q => q.Title));
-    internal bool Ended(RequestKey key) {
-        lock (gate) return state.Requests.Any(r=>r.Definition.Key==key && r.Life!=LifeState.Open && r.Connection==ConnectionState.Fresh);
+    const string Absent = "absent-from-complete-snapshot";
+    internal bool Ended(RequestKey key, bool includeAbsence = true) {
+        lock (gate) return state.Requests.Any(r=>r.Definition.Key==key && r.Life!=LifeState.Open && r.Connection==ConnectionState.Fresh && (includeAbsence || r.Reason!=Absent));
     }
     internal Submission? Status(string id) {
         lock (gate) return state.Submissions.SingleOrDefault(s => s.Id == id);
@@ -115,7 +116,7 @@ internal sealed class RequestCoordinator {
                 if (withdrawn.Contains(key)) views[key] = prior with { Life = LifeState.Withdrawn, Connection = ConnectionState.Fresh, Reason = "provider-withdrawn" };
                 else if (resolved.Contains(key)) views[key] = prior with { Life = LifeState.Resolved, Connection = ConnectionState.Fresh, Reason = "provider-resolved" };
                 else if (complete && prior.Life == LifeState.Open && !keys.Contains(key))
-                    views[key] = prior with { Life = LifeState.Resolved, Connection = ConnectionState.Fresh, Reason = "absent-from-complete-snapshot" };
+                    views[key] = prior with { Life = LifeState.Resolved, Connection = ConnectionState.Fresh, Reason = Absent };
             }
             Commit(state with { Requests = views.Values.ToArray(), Cursors = state.Cursors.Where(c => c.Instance != instance)
                 .Append(new(instance, epoch, sequence, true)).ToArray() });
@@ -135,7 +136,14 @@ internal sealed class RequestCoordinator {
         var canonical = command.Answers.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new { id = p.Key, answers = p.Value }).ToArray();
         return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { command.Key, canonical })));
     }
-    internal async Task<Submission> Submit(AnswerCommand incoming, IRequestAdapter adapter, CancellationToken cancellation, string? receiptOwner = null, long? originalAfter = null) {
+    // A native poll may temporarily omit a sibling. Only an explicit answer
+    // backed by the identical pending original may reach the validating worker.
+    // Do not reopen the journal entry on a late/replayed snapshot.
+    internal static bool CanRecheck(RequestView view, RequestDefinition? nativePending) =>
+        view.Life == LifeState.Resolved && view.Reason == Absent && nativePending != null &&
+        SameDefinition(view.Definition, nativePending);
+    internal async Task<Submission> Submit(AnswerCommand incoming, IRequestAdapter adapter, CancellationToken cancellation,
+        string? receiptOwner = null, long? originalAfter = null, RequestDefinition? nativePending = null) {
         // Freeze caller-owned collections before awaiting or releasing the lock.
         var command = Copy(incoming);
         if (!Guid.TryParseExact(command.SubmissionId, "D", out _)) throw new InvalidDataException("invalid-submission-id");
@@ -147,7 +155,13 @@ internal sealed class RequestCoordinator {
                 return prior;
             }
             var request = state.Requests.SingleOrDefault(r => r.Definition.Key == command.Key) ?? throw new InvalidDataException("unknown-request");
-            if (request.Life != LifeState.Open || request.Connection != ConnectionState.Fresh) throw new InvalidOperationException("request-not-ready");
+            if (nativePending != null && !SameDefinition(request.Definition, nativePending))
+                throw new InvalidOperationException("request-definition-changed");
+            if (request.Life != LifeState.Open || request.Connection != ConnectionState.Fresh) {
+                if (!CanRecheck(request, nativePending) ||
+                    !state.Cursors.Any(c => c.Instance == command.Key.Instance && c.Synchronized))
+                    throw new InvalidOperationException("request-not-ready");
+            }
             if (request.Revision != command.RequestRevision) throw new InvalidOperationException("request-definition-changed");
             if (state.Submissions.Any(s => s.Key == command.Key && s.Delivery != DeliveryState.Rejected)) throw new InvalidOperationException("request-has-submission-query-status");
             if (command.Answers.Count != request.Definition.Questions.Length) throw new InvalidDataException("all-questions-required");

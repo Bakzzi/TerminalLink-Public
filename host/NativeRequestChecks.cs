@@ -84,6 +84,7 @@ internal static class NativeRequestChecks {
    reply=service.Handle(command,CancellationToken.None).GetAwaiter().GetResult();
    check(reply.Str("delivery")=="Rejected","update pause still rejects a new request write before dispatch");
   }finally{if(Directory.Exists(scope))Directory.Delete(scope,true);}
+  SiblingAnswer(check);
   LateOriginal(record,chat,q,check);
   Redraw(check);
  }
@@ -170,6 +171,74 @@ internal static class NativeRequestChecks {
   int reads=0;phase=4;stale=0;enter=pastes=0;
   result=JsonSerializer.SerializeToElement(NotificationInput.ExecuteCore(Frame,()=>{if(++reads==2)phase=5;return chat;},_=>pastes++,Key,command));
   check(result.Str("delivery")=="Rejected"&&pastes==0&&enter==0,"a PC draft appearing during validation is never overwritten or submitted");
+ }
+ // Exercise the connector decision and the real native input code with a synthetic
+ // console. A missing poll must not swallow the first click on the remaining item.
+ static void SiblingAnswer(Action<bool,string> check){
+  const string instance="synthetic-tab",thread="synthetic-thread",turn="synthetic-turn";
+  var feed=new CodexFeed();
+  void Add(object entry){feed.AddRecord(JsonSerializer.SerializeToUtf8Bytes(entry));feed.Publish();}
+  Add(new{type="session_meta",payload=new{id=thread}});
+  Add(new{type="event_msg",payload=new{type="item_completed",turn_id=turn,item=new{id="batch",delivery="async",
+   questions=new[]{"First","Second"}.Select(title=>new{title,options=new[]{"One","Two"}})}}});
+  var both=feed.Snapshot!;
+  var definitions=both.requests!.Select(q=>new Requests.RequestDefinition(new(instance,thread,turn,q.id),
+   "userInput",[new(q.id,q.title,[new("One",""),new("Two","")],true)])).ToArray();
+  void Accept(int index){
+   string value="<send_user_message_question_reply>"+JsonSerializer.Serialize(new[]{new{answer="One",
+    question=both.requests![index].title,questionItemId=JsonSerializer.Serialize(new object[]{"request_user_input_async","batch",index})}})+"</send_user_message_question_reply>";
+   Add(new{type="response_item",payload=new{type="message",role="user",content=new[]{new{type="input_text",text=value}}}});
+  }
+  Accept(0);var remaining=feed.Snapshot!;
+  check(remaining.requests is [{id:"batch:1"}],"original receipt retires only the first question in one call");
+  Accept(1);var finished=feed.Snapshot!;
+  int reads=0;
+  var refreshed=Requests.NativeRequestService.AwaitItem(()=>++reads==1?null:remaining,thread,"batch:1",default).GetAwaiter().GetResult();
+  check(refreshed==remaining&&reads==2,"one click can span an unavailable poll and a fresh pending question");
+  check(Requests.NativeRequestService.AwaitItem(()=>remaining with{id="other"},thread,"batch:1",default).GetAwaiter().GetResult()?.id=="other",
+   "do not wait across a thread switch");
+  foreach(bool stale in new[]{false,true}){
+   var journal=new MemoryJournal();
+   var manager=new Requests.RequestCoordinator(journal);
+   manager.BeginSource(instance,"before");
+   manager.Observe(instance,"before",0,true,definitions,snapshotThread:thread);
+   manager.Observe(instance,"before",1,true,stale?[definitions[0]]:[],snapshotThread:thread);
+   if(stale)manager=new(journal);
+   manager.BeginSource(instance,"after");
+   manager.Observe(instance,"after",0,true,[definitions[1]],snapshotThread:thread);
+   int enters=0;
+   var nonce=Guid.NewGuid().ToString();
+   var packet=JsonSerializer.SerializeToElement(new{id=instance,request=nonce,kind="request",thread,requestTurn=turn,
+    requestKey="batch:1",question="Second",choices=new[]{"One","Two","직접 입력"},choice=0,text="",confirmReceipt=true});
+   ConsoleFrame Frame()=>new("fixture","• Queued follow-up inputs\n\nSecond\n\n› 1. One\n  2. Two\n  3. Other\n\nenter submit ctrl + ] skip alt + ↓ main prompt",80,25,0,0,[]);
+   bool ended=false;
+   var adapter=new SyntheticWriter(()=>JsonSerializer.SerializeToElement(NotificationInput.ExecuteCore(Frame,
+    ()=>ended||enters!=0?finished:remaining,_=>throw new IOException("unexpected paste"),
+    (key,alt)=>{if(key!="ENTER"||alt)throw new IOException("unexpected key");enters++;},packet)));
+   JsonElement Send(Conversation original)=>Requests.NativeRequestService.AnswerOriginal(manager,instance,original,packet,default,
+    stale?"desktop":"phone:fixture",(_,_)=>adapter).GetAwaiter().GetResult();
+   var missing=Send(remaining with{requests=[]});
+   check(!missing.Bool("ok")&&!missing.Bool("requestEnded")&&enters==0,"a prolonged gap does not retire the editor");
+   check(Send(remaining).Bool("ok")&&enters==1,"an inferred absence still permits one verified Enter for a live sibling");
+   var saved=manager.Status(nonce)!;
+   var conflict=JsonSerializer.SerializeToElement(new{id=instance,request=nonce,thread,requestKey="batch:1",question="Second",choice=1});
+   check(Requests.NativeRequestService.Replay(manager,saved,packet).Bool("ok")&&
+    !Requests.NativeRequestService.Replay(manager,saved,conflict).Bool("ok"),"a conflicting replay cannot claim another choice was accepted");
+   check(Send(remaining).Bool("ok")&&enters==1,"a stale duplicate click only returns the saved receipt");
+   manager=new(new MemoryJournal());manager.BeginSource(instance,"closed");
+   manager.Observe(instance,"closed",0,true,definitions);
+   manager.Observe(instance,"closed",1,true,[]);
+   ended=true;enters=0;
+   int polls=0;
+   var changed=remaining with{requests=[remaining.requests![0] with{options=["Two","One"]}]};
+   var conflictResult=JsonSerializer.SerializeToElement(NotificationInput.ExecuteCore(Frame,()=>++polls==1?remaining:changed,_=>{},(_,_)=>enters++,packet));
+   check(polls>=2&&!conflictResult.Bool("ok")&&enters==0,"an option reorder in the original stops Enter even before the screen changes");
+   check(!Send(remaining).Bool("ok")&&enters==0,"cached pending item cannot send to a closed original even with the old prompt on screen");
+  }
+ }
+ sealed class SyntheticWriter(Func<JsonElement> execute):Requests.IRequestAdapter {
+  public Task<Requests.DispatchOutcome> Dispatch(Requests.AnswerCommand command,CancellationToken token)=>
+   Task.FromResult(execute().Bool("ok")?Requests.DispatchOutcome.Accepted:Requests.DispatchOutcome.RejectedBeforeWrite);
  }
  static void LateOriginal(Conversation record,Conversation chat,QueuedQuestion question,Action<bool,string> check){
   var journal=new MemoryJournal();

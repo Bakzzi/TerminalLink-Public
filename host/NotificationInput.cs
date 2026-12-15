@@ -146,6 +146,10 @@ internal static class NotificationInput {
    if(current==null)throw new IOException("이미 끝난 요청입니다.");
    if(current.title!=message.Str("question")||message.Str("requestTurn") is {Length:>0} turn&&turn!=current.turn)
     throw new IOException("다른 질문으로 바뀌었습니다. 새 요청을 확인하세요.");
+   if(!message.TryGetProperty("choices",out var supplied)||supplied.ValueKind!=JsonValueKind.Array||
+      !supplied.EnumerateArray().Select(o=>o.GetString()??"").SequenceEqual(
+       current.options.Length==0?current.options:current.options.Append("직접 입력")))
+    throw new IOException("선택지가 바뀌었습니다. 새 요청을 확인하세요.");
    // The CLI displays wording, not request IDs. Do not guess between
    // indistinguishable prompts in a concurrent batch.
    if(conversation.requests!.Count(q=>Compact(q.title)==Compact(current.title))!=1)

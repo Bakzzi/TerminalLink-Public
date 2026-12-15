@@ -136,6 +136,21 @@ public partial class DesktopWindow {
   check(card.Complete&&tab.RequestDrafts.Count==0&&submits==3,"successful request closes once and clears only its draft");
   var receiptTab=new DesktopTab(new(new(0,0,"fixture","WindowsTerminal"),4,1,"fixture"));
   receiptTab.Accept(frame,conversation);
+  var inflight=new PendingRequest(conversation.id,q,"in-flight",Sending:true);
+  receiptTab.RequestSubmissions[(conversation.id,q.id)]=inflight;
+  receiptTab.Accept(frame,conversation with{requests=[]});
+  receiptTab.Accept(frame,conversation with{requests=null});
+  check(!receiptTab.Ended(conversation.id,q)&&receiptTab.RequestSubmissions.Values.Single()==inflight,
+   "a lagging poll cannot permanently retire a first click awaiting the connector");
+  receiptTab.ForgetSubmission(conversation.id,q);
+  receiptTab.Accept(frame,conversation);
+  check(receiptTab.MatchesRequest(conversation.id,q),"a pre-write rejection cannot hide a live question after refresh");
+  receiptTab.RequestSubmissions[(conversation.id,q.id)]=inflight with{Sending=false};
+  receiptTab.Accept(frame,conversation with{requests=null});
+  check(!receiptTab.Ended(conversation.id,q)&&!receiptTab.RequestSubmissions.IsEmpty&&receiptTab.Request==null,
+   "display-only evidence cannot close a submission or offer a screen fallback");
+  receiptTab.ForgetSubmission(conversation.id,q);
+  receiptTab.Accept(frame,conversation);
   int sends=0,lookups=0;
   var automatic=new RequestCard(receiptTab,q,(choice,text,lookup)=>{
    if(lookup){lookups++;return Task.CompletedTask;}

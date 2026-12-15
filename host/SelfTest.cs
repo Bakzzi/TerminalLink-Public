@@ -94,7 +94,7 @@ internal static class SelfTest {
    Check(!await Connect(cert),"Unknown certificate rejected with pairing closed");
    Check(!await Connect(null),"Missing client certificate rejected");
    string code=id.OpenPairing("127.0.0.1",server.Port);
-   Check(code.StartsWith("tr1:"),"Pairing export generated");
+   Check(code.StartsWith(ConnectorBuild.Production?"tr1:":"tb1:",StringComparison.Ordinal),"Pairing export matches the current channel");
    static string PairToken(string code){
     string encoded=code[4..].Replace('-','+').Replace('_','/');
     using var document=JsonDocument.Parse(Convert.FromBase64String(encoded.PadRight((encoded.Length+3)/4*4,'=')));
@@ -181,6 +181,13 @@ internal static class SelfTest {
     try{
      string transfer=Guid.NewGuid().ToString("D"),duplicate=Guid.NewGuid().ToString("D"),catalog=Guid.NewGuid().ToString("D");
      await Protocol.Json(ssl,gate,new{op="updateGet",request=transfer},timeout.Token);
+#if TERMINALLINK_BETA
+     // This client negotiates updates, but the isolated beta never serves production APKs.
+     Check(ready.GetProperty("updates").GetInt32()==0,"Beta never advertises the production update service");
+     await Protocol.Json(ssl,gate,new{op="sharedList",request=catalog},timeout.Token);
+     var available=await Read("sharedList",catalog).WaitAsync(TimeSpan.FromSeconds(3));
+     Check(available.Str("request")==catalog&&!updateEntered.Task.IsCompleted,"Beta rejects production downloads and continues servicing the file box");
+#else
      await updateEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
      await Protocol.Json(ssl,gate,new{op="updateGet",request=duplicate},timeout.Token);
      var busy=await Read("updateError",duplicate).WaitAsync(TimeSpan.FromSeconds(3));
@@ -188,6 +195,7 @@ internal static class SelfTest {
      await Protocol.Json(ssl,gate,new{op="sharedList",request=catalog},timeout.Token);
      var available=await Read("sharedList",catalog).WaitAsync(TimeSpan.FromSeconds(3));
      Check(available.Str("request")==catalog&&!updateFinished.Task.IsCompleted,"File box and input protocol can receive commands during a paused APK download");
+#endif
     }finally{updateRelease.TrySetResult();TextRemote.UpdateDownloadFixture=null;}
     byte[] body=System.Text.Encoding.UTF8.GetBytes("Synthetic phone file\n한글 😀");string digest=Convert.ToHexString(SHA256.HashData(body));
     async Task<JsonElement> Upload(string op,string request,object value){await Protocol.Json(ssl,gate,value,timeout.Token);return await Read("sharedUploadResult",request);}
