@@ -41,10 +41,10 @@ internal sealed class NativeRequestService : IDisposable {
     void ObserveCore(string instance, Conversation? conversation) {
         lock (sync) {
             if(disposed)return;
-            if (!ConversationReader.IsOriginal(conversation)) {
+            if (!ConversationReader.IsOriginal(conversation) || conversation!.requests == null) {
                 manager.MarkConnection(instance, ConnectionState.Stale, "original-unavailable"); observations.Remove(instance); return;
             }
-            var definitions = (conversation!.requests ?? []).Where(q => q.id.Contains(':')).Select(q => Definition(instance, conversation.id, q)).ToArray();
+            var definitions = conversation.requests.Where(q => q.id.Contains(':')).Select(q => Definition(instance, conversation.id, q)).ToArray();
             string signature = JsonSerializer.Serialize(new { conversation.id, definitions });
             if (!observations.TryGetValue(instance, out var previous) || previous != signature) {
                 if (definitions.Length > 0 || manager.HasOpenRequests(instance)) {
@@ -94,14 +94,7 @@ internal sealed class NativeRequestService : IDisposable {
             var terminal = hub.Track(target);
             var savedSubmission = manager.Status(nonce);
             // A retry queries the durable operation; it never sends Enter again.
-            if (savedSubmission != null) {
-                if (savedSubmission.Key.Instance != id || savedSubmission.Key.Thread != message.Str("thread") || savedSubmission.Key.Item != message.Str("requestKey")) throw new IOException("답변 대상이 변경되었습니다.");
-                var oldQuestion=manager.Snapshot(id).Requests.Single(r=>r.Definition.Key==savedSubmission.Key).Definition.Questions.Single();
-                int oldChoice=message.TryGetProperty("choice",out var selected)?selected.GetInt32():-1;
-                string value=oldChoice>=0&&oldChoice<oldQuestion.Options.Length?oldQuestion.Options[oldChoice].Label:message.Str("text").Replace("\r\n","\n").Replace("\r","\n");
-                if(message.Str("question")!=oldQuestion.Title||!manager.MatchesAnswers(nonce,new(){[oldQuestion.Id]=[value]}))return Reply(nonce,false,"Rejected","같은 전송 번호의 답변 내용이 변경되었습니다.");
-                return Result(savedSubmission);
-            }
+            if (savedSubmission != null) return Replay(manager, savedSubmission, message);
             var chat = terminal.Conversation;
             string thread=message.Str("thread"),item=message.Str("requestKey");
             bool desktopLocal=receiptOwner=="desktop"&&Guid.TryParseExact(thread,"D",out _);
@@ -134,38 +127,85 @@ internal sealed class NativeRequestService : IDisposable {
                     if(recovered!=null){lagging=chat;chat=recovered.Chat;}
                 }
             }
-            if(desktopLocal&&chat?.requests?.Where(q=>q.id==item).Take(2).ToArray() is {Length:>0} matches&&
-                (matches.Length!=1||message.Str("requestTurn") is {Length:>0} expectedTurn&&matches[0].turn!=expectedTurn))
-                throw new IOException("다른 질문으로 바뀌었습니다. 작성한 답변은 유지됩니다.");
+            // A click can race the first refresh after answering a sibling.
+            // Wait for the original queue only, never retry a write or switch threads.
+            if (ConversationReader.IsOriginal(chat) && chat!.id == thread && !HasItem(chat,item)) {
+                terminal.Retry();
+                chat = await AwaitItem(() => terminal.Conversation,thread,item,token);
+            }
             Observe(id, chat);
             if(storageError.Length>0)throw new IOException(storageError);
             if(!ConversationReader.IsOriginal(chat)||chat!.id!=message.Str("thread"))throw new IOException("요청 원본을 확인하지 못했습니다. 작성한 답변은 유지됩니다.");
-            var snapshot=manager.Snapshot(id);
-            var view = snapshot.Requests.SingleOrDefault(r => r.Definition.Key.Thread == chat.id && r.Definition.Key.Item == message.Str("requestKey"));
-            if (view == null) throw new IOException("이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.");
-            var q = view.Definition.Questions.Single();
-            if (message.Str("question") != q.Title) throw new IOException("질문이 변경되었습니다. 작성한 답변은 유지됩니다.");
-            if(message.TryGetProperty("choices",out var options) && !options.EnumerateArray().Select(o=>o.GetString()??"").SequenceEqual(q.Options.Length==0?Array.Empty<string>():q.Options.Select(o=>o.Label).Append("직접 입력")))throw new IOException("선택지가 변경되었습니다. 작성한 답변은 유지됩니다.");
-            int choice = message.TryGetProperty("choice", out var c) ? c.GetInt32() : -1;
-            string answer = choice >= 0 && choice < q.Options.Length ? q.Options[choice].Label : choice == -1 ? message.Str("text").Replace("\r\n", "\n").Replace("\r", "\n") : "";
-            if (answer.Length == 0 || answer.Length > 4096) throw new IOException("답변을 4096자 이내로 입력하세요.");
-            var existing = snapshot.Submissions.LastOrDefault(s => s.Key == view.Definition.Key && s.Delivery != DeliveryState.Rejected);
-            if (existing != null) return manager.MatchesAnswers(existing.Id,new(){[q.Id]=[answer]})?Result(existing,nonce):Reply(nonce,false,"Rejected","이 질문의 다른 답변이 이미 전송 중입니다. 먼저 전송 결과를 확인해 주세요.");
-            if(view.Life!=LifeState.Open)return Reply(nonce,false,"Rejected","이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.",ended:manager.Ended(view.Definition.Key));
-            var command = new AnswerCommand(nonce, view.Definition.Key, view.Revision, new() { [q.Id] = [answer] });
-            long originalAfter=chat.messages.LastOrDefault()?.sequence??0;
-            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition,choice,chat,recovered?.Start,lagging), token,receiptOwner,originalAfter));
+            return await AnswerOriginal(manager, id, chat, message, token, receiptOwner,
+                (definition,choice) => new Adapter(terminal, definition, choice, chat, recovered?.Start, lagging));
         } catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException) {
             var saved=manager.Status(nonce);
-            if(saved?.Key.Instance==id&&saved.Key.Thread==message.Str("thread")&&saved.Key.Item==message.Str("requestKey"))return Result(saved);
+            if(saved!=null && message.Str("op")!="requestStatus")return Replay(manager,saved,message);
             return Reply(nonce, false, "Rejected", e is InvalidOperationException ? "요청 상태를 다시 확인해 주세요. 작성한 답변은 유지됩니다." : e.Message);
         }
     }
-    JsonElement Result(Submission result, string? nonce = null) => Reply(nonce ?? result.Id, result.Delivery == DeliveryState.Accepted, result.Delivery.ToString(), result.Delivery switch {
+    // A conflicting retry can arrive between the first lookup and journal commit.
+    // Apply the same payload check on that race as on an ordinary replay.
+    internal static JsonElement Replay(RequestCoordinator manager,Submission saved,JsonElement message) {
+        string nonce=message.Str("request");
+        if (saved.Key.Instance==message.Str("id") && saved.Key.Thread==message.Str("thread") &&
+            saved.Key.Item==message.Str("requestKey") && saved.Id==nonce &&
+            (message.Str("requestTurn") is not {Length:>0} turn || turn==saved.Key.Turn)) {
+            var q=manager.Snapshot(saved.Key.Instance).Requests.SingleOrDefault(r=>r.Definition.Key==saved.Key)?.Definition.Questions.SingleOrDefault();
+            int index=message.TryGetProperty("choice",out var choice)?choice.GetInt32():-1;
+            if (q!=null && message.Str("question")==q.Title && index>=-1 && index<q.Options.Length) {
+                string answer=index<0?message.Str("text").Replace("\r\n","\n").Replace("\r","\n"):q.Options[index].Label;
+                if (manager.MatchesAnswers(nonce,new(){[q.Id]=[answer]})) return Result(manager,saved);
+            }
+        }
+        return Reply(nonce,false,"Rejected","같은 전송 번호의 답변 대상이나 내용이 변경되었습니다.");
+    }
+    static bool HasItem(Conversation chat,string item) => chat.requests?.Any(q=>q.id==item)==true;
+    internal static async Task<Conversation?> AwaitItem(Func<Conversation?> read,string thread,string item,CancellationToken token) {
+        long until = Environment.TickCount64 + 2000;
+        while(true) {
+            token.ThrowIfCancellationRequested();
+            var current=read();
+            if (ConversationReader.IsOriginal(current) && (current!.id!=thread || HasItem(current,item))) return current;
+            if (Environment.TickCount64>=until) return current;
+            await Task.Delay(75,token);
+        }
+    }
+    internal static async Task<JsonElement> AnswerOriginal(RequestCoordinator manager,string id,Conversation chat,
+        JsonElement message,CancellationToken token,string receiptOwner,Func<RequestDefinition,int,IRequestAdapter> writer) {
+        string nonce=message.Str("request"), item=message.Str("requestKey");
+        if (!ConversationReader.IsOriginal(chat) || chat.id!=message.Str("thread"))
+            throw new IOException("요청 원본을 확인하지 못했습니다. 작성한 답변은 유지됩니다.");
+        var snapshot=manager.Snapshot(id);
+        var view = snapshot.Requests.SingleOrDefault(r => r.Definition.Key.Thread == chat.id && r.Definition.Key.Item == message.Str("requestKey"));
+        if (view == null) throw new IOException("이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.");
+        var matches=chat.requests?.Where(q=>q.id==item).Take(2).ToArray() ?? [];
+        if (matches.Length>1 || matches.Length==1 && message.Str("requestTurn") is {Length:>0} turn && matches[0].turn!=turn)
+            throw new IOException("다른 질문으로 바뀌었습니다. 작성한 답변은 유지됩니다.");
+        var active=matches.Length==1?Definition(id,chat.id,matches[0]):null;
+        var q = view.Definition.Questions.Single();
+        if (message.Str("question") != q.Title) throw new IOException("질문이 변경되었습니다. 작성한 답변은 유지됩니다.");
+        if(message.TryGetProperty("choices",out var options) && !options.EnumerateArray().Select(o=>o.GetString()??"").SequenceEqual(q.Options.Length==0?Array.Empty<string>():q.Options.Select(o=>o.Label).Append("직접 입력")))throw new IOException("선택지가 변경되었습니다. 작성한 답변은 유지됩니다.");
+        int choice = message.TryGetProperty("choice", out var c) ? c.GetInt32() : -1;
+        string answer = choice >= 0 && choice < q.Options.Length ? q.Options[choice].Label : choice == -1 ? message.Str("text").Replace("\r\n", "\n").Replace("\r", "\n") : "";
+        if (answer.Length == 0 || answer.Length > 4096) throw new IOException("답변을 4096자 이내로 입력하세요.");
+        var existing = snapshot.Submissions.LastOrDefault(s => s.Key == view.Definition.Key && s.Delivery != DeliveryState.Rejected);
+        if (existing != null) return manager.MatchesAnswers(existing.Id,new(){[q.Id]=[answer]})?Result(manager,existing,nonce):Reply(nonce,false,"Rejected","이 질문의 다른 답변이 이미 전송 중입니다. 먼저 전송 결과를 확인해 주세요.");
+        if(active==null || view.Life!=LifeState.Open && !RequestCoordinator.CanRecheck(view,active)) {
+            bool ended=manager.Ended(view.Definition.Key,includeAbsence:false);
+            return Reply(nonce,false,"Rejected",ended?"이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.":
+                "질문을 다시 확인하지 못했습니다. 답변을 보내지 않았고 작성한 내용은 유지됩니다.",ended:ended);
+        }
+        var command = new AnswerCommand(nonce, view.Definition.Key, view.Revision, new() { [q.Id] = [answer] });
+        long originalAfter=chat.messages.LastOrDefault()?.sequence??0;
+        return Result(manager, await manager.Submit(command, writer(view.Definition,choice), token, receiptOwner, originalAfter, active));
+    }
+    JsonElement Result(Submission result,string? nonce=null)=>Result(manager,result,nonce);
+    static JsonElement Result(RequestCoordinator manager,Submission result,string? nonce=null) => Reply(nonce ?? result.Id, result.Delivery == DeliveryState.Accepted, result.Delivery.ToString(), result.Delivery switch {
         DeliveryState.Accepted => "답변이 도착한 것을 확인했습니다.",
         DeliveryState.Rejected => RequestFailure.Message(result.Reason),
         _ => "답변 도착 여부를 확인 중입니다. 자동으로 다시 보내지 않습니다."
-    }, result.Id,manager.Ended(result.Key));
+    }, result.Id,manager.Ended(result.Key,includeAbsence:false));
     static JsonElement Reply(string nonce, bool ok, string delivery, string message, string submissionId = "",bool ended=false) => JsonSerializer.SerializeToElement(new { type = "notificationResult", request = nonce, ok, delivery, message, submissionId, requestEnded=ended });
     sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null,int? selected = null,Conversation? observed=null,LocalDaemonFeed.RequestStart? recovered=null, Conversation? lagging=null) : IRequestAdapter, IRequestFailureInfo {
         public string RejectionCode { get; private set; }="RejectedBeforeWrite";
@@ -184,8 +224,17 @@ internal sealed class NativeRequestService : IDisposable {
                 while(true){
                     var frame=terminal.ObservedFrame;
                     var chat=terminal.Conversation;
-                    if(ConversationReader.IsOriginal(chat)&&!ReferenceEquals(chat,lagging)&&(chat!.id!=thread||chat.requests?.Any(x=>x.id==q.Id&&x.turn==requestTurn)!=true))
-                        throw new IOException("이미 끝난 요청입니다.");
+                    if(ConversationReader.IsOriginal(chat)&&!ReferenceEquals(chat,lagging)){
+                        if(chat!.id!=thread)throw new IOException("답변할 터미널이 변경되었습니다.");
+                        if(!HasItem(chat,q.Id)){
+                            if(Environment.TickCount64>=until)throw new IOException("이미 끝난 요청입니다.");
+                            await Task.Delay(75,cancellation);
+                            continue;
+                        }
+                        if(chat.requests!.Where(x=>x.id==q.Id).Take(2).ToArray() is not [var current] ||
+                           current.turn!=requestTurn || current.title!=q.Title || !current.options.SequenceEqual(q.Options.Select(o=>o.Label)))
+                            throw new IOException("다른 질문으로 바뀌었습니다. 새 요청을 확인하세요.");
+                    }
                     if(recovered!=null){
                         if(frame==null||LocalDaemonFeed.Identity(frame)!=recovered.Identity||LocalDaemonFeed.ShellActive(frame))
                             throw new IOException("답변할 터미널이 변경되었습니다.");

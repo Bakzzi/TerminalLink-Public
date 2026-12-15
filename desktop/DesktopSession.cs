@@ -55,7 +55,7 @@ internal sealed class DesktopViewState {
  internal bool FollowLatest=true;
 }
 
-internal sealed record PendingRequest(string Thread,QueuedQuestion Question,string SubmissionId);
+internal sealed record PendingRequest(string Thread,QueuedQuestion Question,string SubmissionId,bool Sending=false);
 internal sealed record RequestDraft(string Thread,QueuedQuestion Question,int Choice,string Text,bool Resolved=false,DesktopRequestReceipt? Receipt=null);
 
 internal sealed class DesktopTab : INotifyPropertyChanged {
@@ -176,7 +176,9 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
  void CloseEndedSubmissions(Conversation? chat){
   if(!ConversationReader.IsOriginal(chat)||chat!.requests==null||RequestSubmissions.IsEmpty)return;
   foreach(var pending in RequestSubmissions.Values)
-   if(pending.Thread==chat.id&&!chat.requests.Any(q=>q.id==pending.Question.id))
+   // A poll can lag the connector while the first click is still in flight.
+   // Only the matching result can finish or reject that write.
+   if(!pending.Sending&&pending.Thread==chat.id&&!chat.requests.Any(q=>q.id==pending.Question.id))
     EndRequest(chat.id,pending.Question);
  }
  bool hasRequest,originalHasRequest;
@@ -248,6 +250,8 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
     if(prompt is {questionKind:true,followup:false})return new("",prompt.question,prompt.choices);
     return null;
    }
+   // A display-only record must not turn a follow-up into an unbound screen action.
+   if(original!=null&&prompt?.followup==true)return null;
    return prompt==null?null:new QueuedQuestion("",prompt.question,prompt.choices);
  }
  internal void Rename(ConsoleTarget target){bool changed=Target.Name!=target.Name;Target=target;if(changed)PropertyChanged?.Invoke(this,new(nameof(Name)));}
@@ -427,23 +431,28 @@ internal sealed class DesktopSession : IDisposable {
    bool pending=tab.RequestSubmissions.TryGetValue(identity,out var receipt);
    if(statusOnly&&!pending)throw new IOException("조회할 전송이 없습니다.");
    if(!pending){
-    var next=new PendingRequest(thread,question,Guid.NewGuid().ToString());
+    var next=new PendingRequest(thread,question,Guid.NewGuid().ToString(),Sending:true);
     receipt=tab.RequestSubmissions.GetOrAdd(identity,next);
     pending=!ReferenceEquals(next,receipt);
    }
-   string nonce=receipt!.SubmissionId;
-   void ForgetReceipt()=>tab.RequestSubmissions.TryRemove(new KeyValuePair<(string,string),PendingRequest>(identity,receipt));
-   var command=pending?JsonSerializer.SerializeToElement(new{op="requestStatus",request=nonce,id=tab.Id}):JsonSerializer.SerializeToElement(new{op="notificationInput",request=nonce,id=tab.Id,kind="request",thread,requestKey=question.id,requestTurn=question.turn,question=question.title,choices=question.options.Length>0?question.options.Append("직접 입력").ToArray():question.options,choice,text});
-   JsonElement result;
-   try{result=await RequestClient.Send(command,ct);}catch(RequestNotSentException)when(!pending){ForgetReceipt();throw;}catch(Exception e)when(e is IOException or TimeoutException or OperationCanceledException){throw new RequestPendingException("전송 결과를 확인하고 있습니다. "+e.Message);}
-   if(result.Bool("ok")&&result.Str("delivery")=="Accepted"){ForgetReceipt();return;}
-   if(result.Bool("requestEnded")){
-    tab.EndRequest(thread,question);
-    throw new IOException("원본에서 종료된 요청입니다. 답변 접수는 확인되지 않았습니다.");
+   try{
+    string nonce=receipt!.SubmissionId;
+    void ForgetReceipt()=>tab.RequestSubmissions.TryRemove(new KeyValuePair<(string,string),PendingRequest>(identity,receipt));
+    var command=pending?JsonSerializer.SerializeToElement(new{op="requestStatus",request=nonce,id=tab.Id}):JsonSerializer.SerializeToElement(new{op="notificationInput",request=nonce,id=tab.Id,kind="request",thread,requestKey=question.id,requestTurn=question.turn,question=question.title,choices=question.options.Length>0?question.options.Append("직접 입력").ToArray():question.options,choice,text});
+    JsonElement result;
+    try{result=await RequestClient.Send(command,ct);}catch(RequestNotSentException)when(!pending){ForgetReceipt();throw;}catch(Exception e)when(e is IOException or TimeoutException or OperationCanceledException){throw new RequestPendingException("전송 결과를 확인하고 있습니다. "+e.Message);}
+    if(result.Bool("ok")&&result.Str("delivery")=="Accepted"){ForgetReceipt();return;}
+    if(result.Bool("requestEnded")){
+     tab.EndRequest(thread,question);
+     throw new IOException("원본에서 종료된 요청입니다. 답변 접수는 확인되지 않았습니다.");
+    }
+    if(result.Str("delivery")=="Rejected"){ForgetReceipt();throw new IOException(result.Str("message"));}
+    if(result.Str("submissionId") is {Length:>0} canonical)tab.RequestSubmissions.TryUpdate(identity,new(thread,question,canonical),receipt!);
+    throw new RequestPendingException(result.Str("message"));
+   }finally{
+    // Do not change a newer click or a receipt already replaced by its canonical ID.
+    if(!pending)tab.RequestSubmissions.TryUpdate(identity,receipt! with{Sending=false},receipt!);
    }
-   if(result.Str("delivery")=="Rejected"){ForgetReceipt();throw new IOException(result.Str("message"));}
-   if(result.Str("submissionId") is {Length:>0} canonical)tab.RequestSubmissions.TryUpdate(identity,new(thread,question,canonical),receipt!);
-   throw new RequestPendingException(result.Str("message"));
   }
   if(statusOnly)throw new RequestPendingException("대화 원본에서 요청 답변의 도착을 확인하고 있습니다.");
   using var lease=connections.Acquire(tab.Id,()=>new(tab.Target));

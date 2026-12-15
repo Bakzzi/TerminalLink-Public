@@ -18,7 +18,8 @@ internal sealed class ConversationReader {
    displayChecked=now;displayFrame=frame;
    var original=LocalDaemonFeed.ReadViewportDisplay(frame)??LocalDaemonFeed.Focus(frame)?.Original.conversation;
    if(!ReferenceEquals(original,displayOriginal)){
-    displayOriginal=original;displayRecord=original is {requests.Length:>0}?original with{requests=Array.Empty<QueuedQuestion>()}:original;
+    // Display-only evidence cannot confirm an empty request queue.
+    displayOriginal=original;displayRecord=original==null?null:original with{requests=null};
    }
   }
   return displayRecord!=null&&displayFrame!=null&&(ReferenceEquals(displayFrame,frame)||displayFrame.SameAs(frame))?displayRecord:ordinary;

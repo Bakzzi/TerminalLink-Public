@@ -41,7 +41,8 @@ internal sealed class DesktopRecordLookup {
    if(displayChecked!=now)return ordinary;
    displayFrame=frame;
    if(!ReferenceEquals(original,displayOriginal)){
-    displayOriginal=original;displayRecord=original is {requests.Length:>0}?original with{requests=Array.Empty<QueuedQuestion>()}:original;
+    // Display-only evidence cannot confirm an empty request queue.
+    displayOriginal=original;displayRecord=original==null?null:original with{requests=null};
    }
    return displayRecord??ordinary;
   }
