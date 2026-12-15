@@ -19,10 +19,12 @@ internal static class NativeMessageInput {
   // Explicit paste separates text from Enter even if a VT reader or SSH
   // processes both writes together. Classic Windows consoles use key events.
   try{send(JsonSerializer.SerializeToElement(new{op="text",text,literalNewlines=true,bracketedPaste=remote}));}
+  catch(ConsoleNative.SelectionActive){throw;}
   catch(Exception error)when(error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception){
    throw new DeliveryUnconfirmed("PasteUnconfirmed","터미널에 글이 일부 들어갔을 수 있습니다. Enter는 보내지 않았습니다. 터미널에서 입력 내용을 확인해 주세요.",error);
   }
   try{send(JsonSerializer.SerializeToElement(new{op="key",key="ENTER"}));}
+  catch(DeliveryUnconfirmed){throw;}
   catch(Exception error)when(error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception){
    throw new DeliveryUnconfirmed("SubmitUnconfirmed","터미널에는 글을 전달했지만 Enter 처리를 확인하지 못했습니다. 터미널 입력칸과 대화를 확인해 주세요.",error);
   }

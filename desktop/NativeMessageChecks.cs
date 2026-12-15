@@ -5,6 +5,25 @@ internal static class NativeMessageChecks {
  internal static void Run(Action<bool,string> check){
   static JsonElement J(object value)=>JsonSerializer.SerializeToElement(value);
   var command=J(new{kind="message",request="fixture",text="한글 message\r\nSecond line 👋"});
+  const string menu="Update Model Permissions\n  1. Ask for approval\n› 4. Read Only\n\n  enter select · esc back";
+  foreach(string selection in new[]{menu,menu.Replace("Update Model Permissions","Select Model and Effort").Replace("›","»"),"Select Reasoning Level for Model\n› 1. High\nenter apply · s session · esc back","Allow full access?\n› 1. Yes\n2. No\nPress enter to confirm or esc to cancel"}){
+   check(ConsoleNative.ActiveSelection(selection),"live native selection owns Enter");
+  }
+  foreach(string normal in new[]{"",menu+"\n› partial draft",menu+"\n› Ask Codex to do anything\nGPT","Permission selection requested: Read Only\n› Ask Codex to do anything","› 1. text\nenter select · esc back","Update Model Permissions\n› /permissions\nenter select · esc back"}){
+   check(!ConsoleNative.ActiveSelection(normal),"no text veto for normal input, stale choices or incomplete screen");
+  }
+  foreach(string marker in new[]{"› 1. Yes, continue anyway\n  2. Cancel","  1. Yes, continue anyway\n› 2. Cancel"}){
+   string overlay="   Enable full access?\n› Ask Codex to do anything    When Codex runs with full access\n"+marker+"\n    enter select · esc back";
+   check(ConsoleNative.ActiveSelection(overlay)&&!ConsoleNative.ActiveSelection(overlay+"\n› current draft"),"centered permission confirmation owns Enter even over a visible prompt");
+  }
+  foreach(int opens in new[]{0,1}){
+   var menuWrites=new List<JsonElement>();long tick=0;string reason="";
+   var guarded=new OrderedNativeInput(m=>menuWrites.Add(m),()=>false,()=>{},()=>tick,ms=>tick+=ms);
+   try{NativeMessageInput.Execute(m=>guarded.Send(m,()=>ConsoleNative.CheckDestination(menuWrites.Count==opens,m.Str("op")=="key")),command);}
+   catch(ConsoleNative.SelectionActive){reason="before";}
+   catch(NativeMessageInput.DeliveryUnconfirmed error){reason=error.Stage;}
+   check(reason==(opens==0?"before":"SubmitUnconfirmed")&&menuWrites.Count==opens&&menuWrites.All(m=>m.Str("op")=="text"),"never approve or select via implicit Enter even if a menu opens during input");
+  }
   var events=new List<JsonElement>();long now=0;bool live=true;int checks=0;
   void Current(){checks++;if(!live)throw new IOException("selected console closed");}
   var writer=new OrderedNativeInput(m=>events.Add(m.Clone()),()=>false,Current,()=>now,ms=>now+=ms);

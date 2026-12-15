@@ -25,6 +25,26 @@ internal static class SentEchoChecks {
   check(tab.Messages.Count==0,"an acknowledgement arriving after a thread switch stays off the other thread");
   tab.Accept(frame,second);
   check(tab.Messages.Count==5&&tab.Messages.Count(m=>m.PendingReceipt)==2&&tab.Messages[^1].Text.Contains("report.txt"),"returning to the conversation restores pending receipts and attachment names");
+  var recover=new DesktopTab(target);recover.Accept(frame,original);
+  ChatRow Missed(){
+   recover.ConfirmSent("echo",1,"Same text",[]);
+   var row=recover.Messages[^1];
+   check(!row.ShowRestore&&!recover.RestoreText(row),"no recovery action during normal acknowledgement");
+   recover.RefreshDelivery(Environment.TickCount64+8100);
+   return row;
+  }
+  var missing=Missed();
+  recover.Draft="Writing";check(!recover.RestoreText(missing)&&recover.Draft=="Writing","new draft stays untouched");
+  recover.Draft="";recover.Attachments.Add("draft.txt");
+  check(!recover.RestoreText(missing),"recovery cannot mix into an attachment draft");recover.Attachments.Clear();
+  recover.Accept(frame,new("other",[],false));check(!recover.RestoreText(missing),"no recovery across tabs or changed thread");
+  recover.Accept(frame,original);recover.RefreshDelivery(Environment.TickCount64+8100);
+  check(!recover.RestoreText(missing)&&recover.RestoreText(recover.Messages[^1])&&recover.Draft=="Same text"&&recover.Messages.Count==1,"only current pending row moves into the original composer");
+  recover.Accept(frame,first);
+  check(recover.Draft==""&&recover.Messages.Count==2&&!recover.Messages[^1].PendingReceipt,"late confirmation clears only untouched restoration and displays one original");
+  recover.Accept(frame,original);missing=Missed();
+  check(recover.RestoreText(missing),"missing message restores once");recover.Draft+=" edited";recover.Accept(frame,first);
+  check(recover.Draft=="Same text edited","late confirmation never clears subsequent edits");
   var beforeAck=new DesktopTab(target);beforeAck.Accept(frame,first);beforeAck.ConfirmSent("echo",1,"Same text",Array.Empty<string>());check(beforeAck.Messages.Count==2,"record arriving before send acknowledgement is not duplicated");
   check(SentEchoes.Matches("[Image #1] Caption",new("t",1,"Caption",new[]{"photo.png"},-1)),"image caption can reconcile its confirmed echo");
  }

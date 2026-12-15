@@ -74,10 +74,10 @@
                   {
                       "source": "host/ConsoleBridge.cs",
                       "path": "desktop/connector/ConsoleBridge.cs",
-                      "sha256": "361ce8e346260981b85cb138fcbde4f1d8cd8cc3d7a174f781b75b84bff82a61",
+                      "sha256": "3deea912e9daf05ef7a4241a3f6e82de89bb7ff53f7cee2de0b26482f0d1f215",
                       "upstreamSha256": "51fa7bcec67f4116ab7b9b362e0c41abeb4db41556d1c128954f2da9f306fd33",
                       "sourceCommit": "27d13887310e890797777086575fcd0a504b6cb7",
-                      "desktopPatch": "Retains SSH paste framing, exact console identity, bounded IPC and cross-process write ordering. Adapts native capture to activity and reports paste and Enter uncertainty separately. Route explicit slash controls through the existing ordered writer. Use framed paste for VT Codex and SSH. Check the live receiver and distinguish outstanding keys from console noise. Signal first-frame readiness or reader exit to the selected Desktop view. Timestamp frame acquisition to reject stale model labels after command completion."
+                      "desktopPatch": "Retains SSH paste framing, exact console identity, bounded IPC and cross-process write ordering. Adapts native capture to activity and reports paste and Enter uncertainty separately. Route explicit slash controls through the existing ordered writer. Use framed paste for VT Codex and SSH. Check the live receiver and distinguish outstanding keys from console noise. Signal first-frame readiness or reader exit to the selected Desktop view. Timestamp frame acquisition to reject stale model labels after command completion. Use the shared native message target for live selection and receiver checks."
                   },
                   {
                       "source":  "host/OrderedNativeInput.cs",
@@ -155,6 +155,7 @@
               ],
     "sharedFiles": {
         "host/app.manifest": "cf17dbec1e8b82519a1204b079ce5b6889bb1341081a2aa5164d80694beea938",
+        "host/NativeMessageTarget.cs": "fc56e99fd316000e3ba266f4cdde7ac30e70e5c14e0e51e322af9119a5a8a844",
         "host/ConsoleTitles.cs": "be2a827800d79167a7a35ff894429396e7c0b66aceb5592561246d6f0d1e9495",
         "host/TerminalTabLocator.cs": "db05f8497c90244eb3d1692d3ed0b5f90d41d52418359af237a7cfa7284b9e4f",
         "host/LocalBindingStore.cs": "904d30f3747a2ca1c686408d3cc3473dfd62132a16964d931600fa747dcc6283",

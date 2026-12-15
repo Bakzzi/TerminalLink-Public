@@ -45,6 +45,17 @@ public partial class DesktopWindow {
    Check(header.Text=="나 · 접수 미확인"&&written.Text=="First pending message","rendered header changes on missing receipt without rebuilding or erasing message text");
    Tabs.SelectedItem=first;
    RenderState();Check(ActivityText.Text.StartsWith("접수 미확인"),"An earlier answer cannot show completion while the latest message is still unconfirmed");
+   first.ConfirmSent(first.Original!.id,first.Original.messages[^1].sequence,"복구할 글",[]);
+   var missingRow=first.Messages[^1];
+   var recoveryCard=new MessageCard{Message=missingRow};
+   var recoveryButton=(System.Windows.Controls.Button)((System.Windows.Controls.StackPanel)recoveryCard.Child).Children[^1];
+   await Dispatcher.Yield(DispatcherPriority.DataBind);
+   Check(recoveryButton.Visibility==Visibility.Collapsed,"do not offer recovery during normal delivery");
+   missingRow.RefreshDelivery(Environment.TickCount64+8100);await Dispatcher.Yield(DispatcherPriority.DataBind);
+   Check(recoveryButton.Visibility==Visibility.Visible,"a delayed plain message offers explicit composer recovery");
+   RestoreText(missingRow);
+   Check(Composer.Text=="복구할 글"&&first.Draft==Composer.Text&&!first.Messages.Contains(missingRow)&&second.Draft=="Untouched second draft","recovery moves only one pending message to its empty original composer without sending");
+   Composer.Text="";
    var beforeCommand=first.Messages.ToArray();int commandSends=0;
    DemoSend=()=>{commandSends++;return Task.CompletedTask;};
    Composer.Text="/model";await Send();

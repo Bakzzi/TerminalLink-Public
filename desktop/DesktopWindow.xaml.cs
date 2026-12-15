@@ -172,7 +172,7 @@ public partial class DesktopWindow : Window {
  static (string name,bool ready,bool reading,bool first,bool working,string error) ReadView(DesktopTab tab)=>
   (tab.Name,tab.Ready,tab.ReadingRecord,tab.NewIdentity.Length>0,tab.Working,tab.Error);
  bool ApplyRead(DesktopTab tab,(ConsoleFrame? frame,Conversation? conversation,string? error) result){
-  var before=tab.View(false);var original=tab.Original;var oldView=ReadView(tab);var request=tab.Request;
+  var before=tab.View(false);long previousDraft=before.DraftVersion;var original=tab.Original;var oldView=ReadView(tab);var request=tab.Request;
   bool verified=ConversationReader.IsOriginal(result.conversation);
   bool changedChat=!terminalView&&result.frame!=null&&(verified
    ?original?.id!=result.conversation!.id||!ReferenceEquals(original?.messages,result.conversation.messages)
@@ -186,6 +186,7 @@ public partial class DesktopWindow : Window {
   if(result.error!=null){if(result.frame==null)tab.ReadFailed(result.error);else{tab.Error=result.error;tab.ReadingRecord=false;}}
   bool switched=!ReferenceEquals(before,tab.View(false));
   if(switched){if(!terminalView)LoadComposer();AttachmentLabel();}
+  else if(!terminalView&&before.DraftVersion!=previousDraft)LoadComposer();
   bool deliveryChanged=tab.RefreshDelivery(Environment.TickCount64);
   var currentRequest=tab.Request;
   bool requestChanged=!ReferenceEquals(request,currentRequest)&&(request==null||currentRequest==null||!DesktopTab.SameRequest(request,currentRequest));
@@ -229,7 +230,7 @@ public partial class DesktopWindow : Window {
   var last=tab.Original?.messages.LastOrDefault();
   var state=tab.View(false);
   if(Environment.TickCount64>=state.CommandUntil)state.CommandUntil=0;
-  ActivityText.Text=PendingSetting()!=null?"설정 적용 중…":state.CommandUntil>0?state.CommandStatus:tab.Sending?"입력 중…":tab.Working?"작업 중…":tab.DeliveryStatus.Length>0?tab.DeliveryStatus:!hasPendingRequest&&last?.role=="assistant"&&last.phase is "final" or "final_answer"?"답변 완료":"";
+  ActivityText.Text=PendingSetting()!=null?"설정 적용 중…":state.CommandUntil>0?state.CommandStatus:tab.Sending?"입력 중…":state.Restored!=null&&!terminalView?"복원됨 · 다시 보내기 전에 터미널에 남은 글이 있는지 확인하세요.":tab.Working?"작업 중…":tab.DeliveryStatus.Length>0?tab.DeliveryStatus:!hasPendingRequest&&last?.role=="assistant"&&last.phase is "final" or "final_answer"?"답변 완료":"";
   UpdateFooter();
  }
  void UpdateLatestButton(){
@@ -240,6 +241,14 @@ public partial class DesktopWindow : Window {
   LatestButton.Visibility=older?Visibility.Visible:Visibility.Hidden;
  }
  void Bottom(){if(selected is {} tab){tab.View(false).FollowLatest=true;if(!terminalView)RestoreView(tab,false);}}
+ internal void RestoreText(ChatRow row){
+  if(terminalView||busy||selected is not {} tab||!row.ShowRestore)return;
+  if(Composer.Text.Length>0||tab.Attachments.Count>0){
+   Error("입력창에 작성 중인 내용이 있습니다. 먼저 비운 뒤 복원해 주세요.");return;
+  }
+  if(!tab.RestoreText(row))return;
+  actionError="";LoadComposer();RenderState();Composer.CaretIndex=Composer.Text.Length;Composer.Focus();
+ }
  async Task Send(){
   var tab=selected;if(tab==null||busy||!tab.CanClose)return;
   string text=Composer.Text;bool terminal=terminalView;var view=tab.View(terminal);

@@ -21,7 +21,7 @@ internal sealed record ConsoleFrame(string title,string text,int columns,int row
  internal bool SameAs(ConsoleFrame other)=>columns==other.columns&&rows==other.rows&&cursorX==other.cursorX&&cursorY==other.cursorY&&
   title==other.title&&session==other.session&&text==other.text&&peers.AsSpan().SequenceEqual(other.peers);
 }
-internal static class ConsoleNative {
+internal static partial class ConsoleNative {
  internal const int InputLineLimit=32768;
  internal const int InputTextLimit=4096;
  internal sealed class BufferResizedException():IOException("터미널 크기가 읽는 중 바뀌었습니다. 다시 읽습니다.");
@@ -166,31 +166,6 @@ internal static class ConsoleNative {
   var events=KeyEvents(message);
   if(events.Length>0&&(!WriteConsoleInputW(handle,events,(uint)events.Length,out var written)||written!=events.Length))throw new IOException("터미널 입력을 전달하지 못했습니다.");
  }
- // Select an encoding, never use screen contents or history to authorize input.
- internal static bool UsePaste(bool ssh,bool codex,uint mode)=>ssh||(codex&&(mode&0x0200)!=0);
- static object Submit(IntPtr handle,OrderedNativeInput ordered,JsonElement message){
-  var peers=new uint[256];uint count=GetConsoleProcessList(peers,(uint)peers.Length);
-  uint mode=GetConsoleMode(handle,out var flags)?flags:0;
-  Process? receiver=null;
-  try{
-   foreach(uint pid in peers.Take((int)Math.Min(count,(uint)peers.Length))){
-    Process? process=null;
-    try{
-     process=Process.GetProcessById((int)pid);
-     string name=process.ProcessName;
-     bool ssh=name.Equals("ssh",StringComparison.OrdinalIgnoreCase);
-     if(UsePaste(ssh,name.Equals("codex",StringComparison.OrdinalIgnoreCase),mode)&&!process.HasExited){
-      receiver?.Dispose();receiver=process;process=null;
-      if(ssh)break;
-     }
-    }catch(ArgumentException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
-    finally{process?.Dispose();}
-   }
-   return NativeMessageInput.Execute(m=>ordered.Send(m,()=>{
-    if(receiver?.HasExited==true)throw new IOException("입력 대상이 종료되었습니다.");
-   }),message,receiver!=null);
-  }finally{receiver?.Dispose();}
- }
  internal static void Agent(int pid,long started) {
   sessionIdentity=pid+":"+started;
   // Capture only the inherited IPC pipes BEFORE attaching. Never write to target stdout.
@@ -212,7 +187,7 @@ internal static class ConsoleNative {
       var ordered=new OrderedNativeInput(m=>Write(write,m),()=>PendingKeys(write),Current);
       object? Dispatch(JsonElement message){
        if(message.Str("op")=="notificationInput"&&NativeMessageInput.Handles(message.Str("kind"))){
-        try{Current();return Submit(write,ordered,message);}
+        try{Current();return Submit(read,write,ordered,message);}
         catch(NativeMessageInput.DeliveryUnconfirmed e){return new{notificationResult=message.Str("request"),ok=false,delivery=e.Stage,message=e.Message};}
         catch(IOException e){return new{notificationResult=message.Str("request"),ok=false,delivery="Rejected",message=e.Message};}
        }

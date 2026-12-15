@@ -35,6 +35,12 @@ public sealed class MessageCard : Wpf.Border {
   if(codeLines.Count>0)doc.Blocks.Add(Code(string.Join("\n",codeLines)));
   var box=new Wpf.RichTextBox{Document=doc,IsReadOnly=true,IsDocumentEnabled=true,BorderThickness=new(0),Padding=new(0),Background=Media.Brushes.Transparent,Foreground=Brush("#E0E3E7"),VerticalScrollBarVisibility=Wpf.ScrollBarVisibility.Disabled,HorizontalScrollBarVisibility=Wpf.ScrollBarVisibility.Disabled};
   var menu=new Wpf.ContextMenu();var copy=new Wpf.MenuItem{Header="메시지 전체 복사"};copy.Click+=(_,_)=>System.Windows.Clipboard.SetText(row.Text);menu.Items.Add(copy);box.ContextMenu=menu;panel.Children.Add(box);
+  if(row.Recoverable){
+   var restore=new Wpf.Button{Content="입력창에 복원",HorizontalAlignment=System.Windows.HorizontalAlignment.Left,Padding=new(10,5,10,5),Margin=new(0,8,0,0),FontSize=13,ToolTip="보내지 않고 이 글을 빈 입력창으로 옮깁니다."};
+   restore.SetBinding(VisibilityProperty,new System.Windows.Data.Binding(nameof(ChatRow.ShowRestore)){Source=row,Converter=new Wpf.BooleanToVisibilityConverter()});
+   restore.Click+=(_,_)=>{if(Message==row&&Window.GetWindow(this) is DesktopWindow window)window.RestoreText(row);};
+   panel.Children.Add(restore);
+  }
   Child=panel;Padding=row.Mine?new Thickness(18,15,18,15):new Thickness(4,6,4,6);CornerRadius=new(12);Background=row.Mine?Brush("#22292B"):Media.Brushes.Transparent;
  }
  static string[] Cells(string line)=>line.Trim().Trim('|').Split('|').Select(s=>s.Trim()).ToArray();

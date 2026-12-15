@@ -14,7 +14,22 @@ internal sealed class SentEchoes {
  readonly Dictionary<string,Timeline> timelines=new(StringComparer.Ordinal);
  long serial;
  Timeline? current;
- internal long? WrittenAt(long id)=>current?.Pending.FirstOrDefault(r=>r.Id==id)?.WrittenAt;
+ internal Receipt? Pending(long id)=>current?.Pending.FirstOrDefault(r=>r.Id==id);
+ internal Receipt? TakeText(string thread,long id){
+  if(!timelines.TryGetValue(thread,out var timeline)||timeline!=current)return null;
+  var pending=timeline.Pending.FirstOrDefault(r=>r.Id==id&&r.Files.Length==0);
+  if(pending!=null)timeline.Pending.Remove(pending);
+  return pending;
+ }
+ internal bool Arrived(Conversation original,Receipt restored){
+  if(original.id!=restored.Thread||current==null)return false;
+  for(int i=original.messages.Length-1;i>=0;i--){
+   var m=original.messages[i];
+   if(m.sequence<=restored.After)break;
+   if(m.role=="user"&&!current.Matched.ContainsKey(m.sequence)&&Matches(m.text,restored))return true;
+  }
+  return false;
+ }
  internal bool WasSubmitted(ConversationMessage display)=>current!=null&&current.Matched.TryGetValue(display.sequence,out var receipt)&&receipt.Display==display;
  internal bool CanProjectSuffix(string thread){
   timelines.TryGetValue(thread,out current);

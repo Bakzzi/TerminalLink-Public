@@ -271,8 +271,41 @@ try:
         control("/status", "Token usage:")
         control("/help", "? / esc close")
         close_popup("ESC")
+        def keep_menu(marker):
+            # InputWritten used to mean that Enter selected the highlighted
+            # setting, even though the entire user message had disappeared.
+            before = len(frames)
+            nonce = str(uuid.uuid4())
+            write("notificationInput", kind="nativeMessage" if args.desktop else "message",
+                  request=nonce, text="전송할 한글 메시지")
+            reply = receipts.get(timeout=6)
+            assert reply.get("notificationResult") == nonce and not reply.get("ok"), reply
+            assert "선택 메뉴" in reply.get("message", ""), reply
+            time.sleep(.4)
+            assert len(frames) >= before and marker in frames[-1] and calls.empty()
+            assert "전송할 한글 메시지" not in (home / "history.jsonl").read_text(encoding="utf-8")
+            print("PASS stayed in selection, no implicit Enter", marker, flush=True)
+
         control("/model", "Select Model and Effort")
+        keep_menu("Select Model and Effort")
         close_popup("ESC")
+        before = len(frames)
+        tui.write(b"/permissions")
+        time.sleep(.4)
+        tui.write(b"\r")
+        wait_view("Update Model Permissions", before)
+        keep_menu("Update Model Permissions")
+        close_popup("ESC")
+        nonce = str(uuid.uuid4())
+        prompt = "메뉴 닫은 뒤 한 번만"
+        write("notificationInput", kind="nativeMessage" if args.desktop else "message", request=nonce, text=prompt)
+        reply = receipts.get(timeout=6)
+        assert reply.get("notificationResult") == nonce and reply.get("ok"), reply
+        assert calls.get(timeout=6) == [prompt]
+        time.sleep(.55)
+        assert calls.empty()
+        assert [json.loads(line)["text"] for line in (home / "history.jsonl").read_text(encoding="utf-8").splitlines()].count(prompt) == 1
+        print("PASS one exact submit after closing selection", flush=True)
         control("/diff", "q close")
         close_popup("Q")
         control("/resume", "Resume a previous session")
@@ -292,7 +325,7 @@ try:
         prompts = [part["text"] for r in records if r["type"] == "event_msg"
                    and r["payload"]["type"] == "item_completed" and r["payload"]["item"]["type"] == "UserMessage"
                    for part in r["payload"]["item"]["content"] if part["type"] == "text"]
-        assert prompts == ["check-" + str(i) for i in range(5)] and calls.empty(), prompts
+        assert prompts == ["check-" + str(i) for i in range(5)] + [prompt] and calls.empty(), prompts
         print("PASS session-only settings and no leaked command prompts", flush=True)
         sys.exit(0)
     history = []

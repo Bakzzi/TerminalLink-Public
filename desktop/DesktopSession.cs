@@ -10,12 +10,14 @@ internal sealed class ChatRow : INotifyPropertyChanged {
  readonly string speaker;
  readonly long writtenAt;
  internal bool Delayed=>delayed;
+ internal bool Recoverable{get;init;}
+ public bool ShowRestore=>Recoverable&&Delayed&&PendingReceipt;
  bool delayed;
  internal bool PendingReceipt=>Source.role=="user"&&Source.phase=="sent";
  public string Speaker=>PendingReceipt?(delayed?"나 · 접수 미확인":"나 · 접수 확인 중"):speaker;
  public string? DeliveryHint=>PendingReceipt?"터미널에는 전달했지만 Codex 접수는 아직 확인되지 않았습니다. 입력칸에 남아 있는지 터미널에서 확인하세요. 자동 재전송하지 않습니다.":null;
  public event PropertyChangedEventHandler? PropertyChanged;
- internal void RefreshDelivery(long now){if(PendingReceipt&&!delayed&&now-writtenAt>=8000){delayed=true;PropertyChanged?.Invoke(this,new(nameof(Speaker)));}}
+ internal void RefreshDelivery(long now){if(PendingReceipt&&!delayed&&now-writtenAt>=8000){delayed=true;PropertyChanged?.Invoke(this,new(nameof(Speaker)));PropertyChanged?.Invoke(this,new(nameof(ShowRestore)));}}
  public string Text{get;}
  public bool Mine{get;}
  public long Sequence{get;}
@@ -38,9 +40,10 @@ internal sealed class ChatRow : INotifyPropertyChanged {
 internal sealed class DesktopViewState {
  string draft="";
  internal long DraftVersion {get;private set;}
+ internal SentEchoes.Receipt? Restored;
  internal string Draft {
   get=>draft;
-  set{if(draft==value)return;draft=value;DraftVersion++;}
+  set{if(draft==value)return;draft=value;Restored=null;DraftVersion++;}
  }
  internal string SendError="",CommandStatus="";
  internal long CommandUntil;
@@ -120,7 +123,8 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
   return changed;
  }
  ChatRow CreateRow(ConversationMessage message){
-  var row=new ChatRow(message,message.phase=="sent"?sent.WrittenAt(message.sequence):null);
+  var receipt=message.phase=="sent"?sent.Pending(message.sequence):null;
+  var row=new ChatRow(message,receipt?.WrittenAt){Recoverable=receipt?.Files.Length==0};
   if(row.PendingReceipt)pendingRows.Add(row);
   return row;
  }
@@ -132,6 +136,19 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
   if(thread.Length==0||files.Length==0&&(!CanEcho(false)||Original?.id!=thread||ChatCommands.Standalone(text)))return;
   sent.Add(thread,after,text,files,imagePaths);
   if(Original?.id==thread)RefreshMessages();
+ }
+ // Move one unconfirmed echo back into its own empty composer. Never submit
+ // from recovery. A later original is still displayed as an ordinary message.
+ internal bool RestoreText(ChatRow row){
+  if(Sending||Original==null||!row.ShowRestore||!pendingRows.Contains(row)||
+     Draft.Length!=0||Attachments.Count!=0)return false;
+  var receipt=sent.TakeText(Original.id,row.Sequence);
+  if(receipt==null)return false;
+  Draft=receipt.Text;
+  conversationView.Restored=receipt with{After=Math.Max(receipt.After,Original.messages.LastOrDefault()?.sequence??0)};
+  projectedMessages=null;
+  RefreshMessages();
+  return true;
  }
  internal void ConfirmStart(string text){
   // A terminal write is not a user message. Only the original can establish the first turn.
@@ -300,6 +317,11 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
     // One initial WPF change, then preserve the existing row objects on append.
     rows.Load(visible.Select(m=>CreateRow(m)));
    }else for(;i<visible.Length;i++)AddRow(visible[i]);
+  }
+  var view=conversationView;
+  if(!Sending&&view.Restored is {} restored&&sent.Arrived(Original,restored)){
+   if(view.Attachments.Count==0)view.Draft="";
+   view.Restored=null;
   }
   projectedMessages=messages;
  }
