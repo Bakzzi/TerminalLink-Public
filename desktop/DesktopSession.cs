@@ -121,16 +121,17 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
  }
  void AddRow(ConversationMessage message)=>Messages.Add(CreateRow(message));
  void ClearMessages(){projectedMessages=null;pendingRows.Clear();Messages.Clear();}
+ internal bool CanEcho(bool terminal)=>!terminal&&Ready&&ConversationReader.IsOriginal(Original)&&
+  Frame is {} frame&&!LocalDaemonFeed.ShellActive(frame);
  internal void ConfirmSent(string thread,long after,string text,string[] files,string[]? imagePaths=null){
-  if(thread.Length==0||files.Length==0&&ChatCommands.Standalone(text))return;
+  if(thread.Length==0||files.Length==0&&(!CanEcho(false)||Original?.id!=thread||ChatCommands.Standalone(text)))return;
   sent.Add(thread,after,text,files,imagePaths);
   if(Original?.id==thread)RefreshMessages();
  }
- internal void ConfirmStart(string text,string thread){
-  if(ChatCommands.Standalone(text))return;
+ internal void ConfirmStart(string text){
+  // A terminal write is not a user message. Only the original can establish the first turn.
+  if(NewIdentity.Length==0||Original!=null||ChatCommands.Standalone(text))return;
   firstSubmitted=true;NewIdentity="";
-  if(Original!=null){if(Original.id==thread)ConfirmSent(thread,0,text,Array.Empty<string>());return;}
-  AddRow(new("user","sent",text,-1));
  }
  internal double ScrollOffset {get=>conversationView.Offset;set=>conversationView.Offset=value;}
  internal bool FollowBottom {get=>conversationView.FollowLatest;set=>conversationView.FollowLatest=value;}

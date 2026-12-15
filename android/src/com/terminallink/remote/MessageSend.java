@@ -3,7 +3,7 @@ import org.json.*;import java.util.UUID;
 
 final class MessageSend {
  final LinkService service;boolean busy;String request="",session="",thread="",text="",error="",ownerPin="",lastAccepted="";
- long after,draftVersion;Runnable timeout;boolean durable,checked,hideEcho;Object composerOwner;
+ long after,draftVersion;Runnable timeout;boolean durable,checked,hideEcho,echoEligible;Object composerOwner;
  private String slashTab,slashThread;
  void noteInput(String tab,String thread,JSONObject action){
   boolean slash=action.optString("op").equals("text")&&action.optString("text").equals("/");
@@ -15,10 +15,11 @@ final class MessageSend {
  boolean awaiting(){return durable&&!request.isEmpty()&&ownerPin.equals(service.pin);}
  void forPc(String pc){
   slashTab=slashThread=null;
-  cancel();busy=durable=checked=hideEcho=false;request=session=thread=text=error=lastAccepted="";composerOwner=null;ownerPin=pc;
+  cancel();busy=durable=checked=hideEcho=echoEligible=false;request=session=thread=text=error=lastAccepted="";composerOwner=null;ownerPin=pc;
   JSONObject saved=service.pendingMessage(pc);
   if(saved!=null){
    request=saved.optString("request");session=saved.optString("session");thread=saved.optString("thread");text=saved.optString("text");after=saved.optLong("after");
+   echoEligible=saved.optBoolean("echoEligible");
    hideEcho=saved.optBoolean("hideEcho")||ChatCommands.standalone(text);
    durable=!request.isEmpty();if(durable)error="이전 메시지의 전송 결과를 확인해 주세요.";
   }
@@ -34,10 +35,12 @@ final class MessageSend {
   this.session=session;this.thread=thread;this.text=text;this.after=after;request=UUID.randomUUID().toString();ownerPin=service.pin;
   durable=!legacyFirst&&canCheck();checked=false;
   MainActivity viewer=service.viewer;
+  // Keep the origin through reconnection. A raw write can finish after chat has opened.
+  echoEligible=!first&&viewer!=null&&viewer.canEchoMessage(session,thread);
   // The terminal shortcut can send "/" separately. Its remaining input ("model")
   // isn't a chat receipt. A later real user message still comes from the record.
   hideEcho=ChatCommands.standalone(text)||session.equals(slashTab)&&thread.equals(slashThread)&&ChatCommands.standalone("/"+text);
-  if(durable&&!service.savePendingMessage(ownerPin,MainActivity.obj("request",request,"session",session,"thread",thread,"text",text,"after",after,"hideEcho",hideEcho))){
+  if(durable&&!service.savePendingMessage(ownerPin,MainActivity.obj("request",request,"session",session,"thread",thread,"text",text,"after",after,"hideEcho",hideEcho,"echoEligible",echoEligible))){
    request="";durable=false;error="전송 확인 정보를 저장하지 못했습니다.";changed();return false;
   }
   slashTab=slashThread=null;
@@ -74,7 +77,7 @@ final class MessageSend {
   request="";durable=checked=false;composerOwner=null;
   if(result.optBoolean("ok")){
    error="";
-   if(!hideEcho)service.sentMessages.add(session,thread,after,text,new String[0]);
+   if(echoEligible&&!hideEcho&&viewer!=null&&viewer.canEchoMessage(session,thread))service.sentMessages.add(session,thread,after,text,new String[0]);
    if(viewer!=null)viewer.sentMessage(session,thread,text,pending,hideEcho);
   }
   else error=result.optString("message","전송하지 못했습니다. 내용을 수정한 뒤 다시 보내세요.");

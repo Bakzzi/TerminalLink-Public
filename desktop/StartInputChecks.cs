@@ -46,9 +46,43 @@ internal static class StartInputChecks {
   var one=none with{candidates=new[]{fresh}};
   check(LocalDaemonFeed.DesktopInputEvidence(one,transcript,thread)?.candidates[0]==fresh,"a short complete unique question remains sendable after its original is bound");
   check(LocalDaemonFeed.DesktopInputEvidence(after,transcript,thread)==null,"a short question shared with another original still cannot authorize input");
+  var complete=transcript with{title="Short exchange | fixture",
+   text="› Hi\n\n• Hook failed\n  └ hook exited with code 1\n\n• Hello!\n  Worked for 2s • 8:54 AM\n\n› Ask Codex to do anything\n? for shortcuts",cursorY=8};
+  var finished=fresh with{conversation=fresh.conversation with{messages=[new("user","","Hi",1),new("assistant","final_answer","Hello!",2)]}};
+  var index=Path.GetTempFileName();
+  try{
+   string Row(string id)=>System.Text.Json.JsonSerializer.Serialize(new{id,thread_name="Short exchange"})+"\n";
+   File.WriteAllText(index,Row(thread));
+   check(ExactTurnDisplay.Find(complete,[finished],index)==finished,"a complete short indexed question and answer survive intervening tool noise");
+   check(ExactTurnDisplay.Find(complete,[fresh],index)==null&&ExactTurnDisplay.Find(complete,[finished,finished],index)==null,"unanswered or ambiguous records cannot supply a short turn");
+   foreach(var altered in new[]{complete with{title="Another conversation"},complete with{text=complete.text.Replace("Hello!","Hello")},
+      complete with{text=complete.text.Replace("› Hi","› Hey")},complete with{text=complete.text.Replace("› Ask Codex to do anything","PS C:\\> ")}})
+    check(ExactTurnDisplay.Find(altered,[finished],index)==null,"another title, partial turn or active shell cannot recover an unrelated original");
+   check(ExactTurnDisplay.Find(complete,[finished with{conversation=finished.conversation with{requests=[new("q","Choose",["yes","no"])]}}],index)==null,"an unresolved question is not a completed short exchange");
+   string report="/status\n\n  >_ OpenAI Codex (fixture)\n  Session:  "+thread+"\n\n";
+   var status=complete with{text=complete.text.Replace("› Ask",report+"› Ask"),cursorY=complete.cursorY+report.Count(c=>c=='\n')};
+   check(ExactTurnDisplay.Find(status,[finished],index)==finished,"a trailing status panel preserves the short exchange without becoming chat");
+   check(ExactTurnDisplay.Find(status with{text=status.text.Replace(thread,other)},[finished],index)==null,"a conflicting session in a trailing status panel invalidates the exchange");
+   check(ExactTurnDisplay.Find(complete,[finished],index,false)==null&&ExactTurnDisplay.Find(status,[finished],index,false)==finished,
+    "an incomplete catalog requires independent evidence from the active TUI");
+   var footer=complete with{text=complete.text+"\n  GPT-fixture · ~ · Short exchange · 100K window"};
+   check(ExactTurnDisplay.Find(footer,[finished],index,false)==finished&&ExactTurnDisplay.Find(footer with{text=footer.text.Replace("Short exchange","Other")},[finished],index,false)==null,
+    "the TUI footer must independently identify the indexed title when other writers are missing");
+   File.AppendAllText(index,Row(other));
+   check(ExactTurnDisplay.Find(complete,[finished],index)==null,"another indexed conversation with the same title prevents a short match");
+  }finally{File.Delete(index);}
   var target=new ConsoleTarget(new(0,0,"fixture","WindowsTerminal"),1,1,"fixture");var tab=new DesktopTab(target);
   tab.Starting=true;tab.Accept(initial,null);check(tab.Error==""&&!tab.Ready,"first-message initialization does not flash a history-read failure");tab.Starting=false;
-  tab.ConfirmStart("Hi",thread);check(tab.Messages.Count==1&&tab.Messages[0].Text=="Hi"&&!tab.Ready&&tab.Original==null,"a sent first message is visible without claiming a fabricated original");
-  tab.Accept(transcript,fresh.conversation);check(tab.Ready&&tab.Messages.Count==1&&tab.Messages[0].Source.phase!="sent","the verified first message replaces its display receipt without duplication");
+  tab.ConfirmStart("codex");tab.ConfirmStart("Hi");
+  check(!tab.CanEcho(false)&&!tab.AwaitingFirstRecord&&tab.Messages.Count==0,"unbound shell writes cannot create chat rows or claim a first turn");
+  tab.NewIdentity=identity;tab.ConfirmStart("Hi");
+  check(tab.Messages.Count==0&&tab.AwaitingFirstRecord,"a first native write waits for its actual user record");
+  tab.Accept(transcript,fresh.conversation);check(tab.Ready&&tab.Messages.Count==1&&tab.Messages[0].Source.phase!="sent","the verified first message appears once from its record");
+  check(!tab.CanEcho(true)&&tab.CanEcho(false),"only a bound conversation view can show a temporary receipt");
+  tab.Accept(transcript,null);tab.ConfirmSent(thread,1,"Shell input",[]);
+  check(tab.Messages.Count==1,"temporary loss of the original retains history without echoing terminal input");
+  tab.Accept(transcript,fresh.conversation with{messages=[new("user","","Hi",1),new("assistant","final_answer","Hello",2),new("user","","Hi",3)]});
+  tab.ConfirmStart("Hi");
+  check(tab.Messages.Count==3&&tab.Messages[1].Text=="Hello"&&tab.Messages[2].Text=="Hi"&&!tab.AwaitingFirstRecord,"identical real inputs stay separate in original order even with a late startup receipt");
  }
 }

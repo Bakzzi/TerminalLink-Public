@@ -28,11 +28,11 @@ public partial class DesktopWindow {
    tab.Sending=busy=true;RenderState();Check(!Composer.IsEnabled&&!SendButton.IsEnabled,"first-message sending locks its editor and prevents duplicate submits");
    tab.Sending=busy=false;tab.SendError="Synthetic failure";Composer.Text="Preserved first draft";RenderState();
    Check(Composer.IsEnabled&&SendButton.IsEnabled&&Composer.Text=="Preserved first draft","failed first-message sending restores the editable draft");
-   tab.SendError="";tab.ConfirmStart("Hi","new-thread");RenderState();UpdateLayout();
+   tab.SendError="";tab.ConfirmStart("Hi");RenderState();UpdateLayout();
    Check(PanelContext(tab)==null,"the welcome profile cannot fill a missing or unverified original after first submission");
-   Check(Messages.Items.Count==1&&((ChatRow)Messages.Items[0]).Text=="Hi"&&SendButton.IsEnabled,"the completed first send is shown once while the original is connecting without blocking further terminal text");
+   Check(Messages.Items.Count==0&&tab.AwaitingFirstRecord&&SendButton.IsEnabled,"the first terminal write waits for a record without blocking further input");
    tab.Accept(tab.Frame!,new("new-thread",new[]{new ConversationMessage("user","","Hi",1)},false));RenderState();
-   Check(Messages.Items.Count==1&&SendButton.IsEnabled&&AttachButton.IsEnabled,"original arrival replaces the sent receipt and enables ordinary chat actions");
+   Check(Messages.Items.Count==1&&SendButton.IsEnabled&&AttachButton.IsEnabled,"original arrival renders the first user message and enables ordinary chat actions");
    tab.Accept(new("fixture","› Ask Codex to do anything\n? for shortcuts",80,2,2,0,Array.Empty<int>()),new("unavailable",Array.Empty<ConversationMessage>(),false,source:"unavailable",readState:"failed"));RenderState();
    Check(SendButton.IsEnabled&&tab.NewIdentity.Length==0&&Messages.Items.Count==1,"an unreadable existing history preserves previous rows and ordinary terminal input");
   }catch(Exception e){passed.Add("FAIL "+e);Environment.ExitCode=1;}

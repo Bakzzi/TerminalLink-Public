@@ -5,22 +5,22 @@ namespace TerminalLink;
 
 internal sealed class ConversationReader {
  CodexFeed records=new();Conversation? unavailable,start,starting;long startingSince;
- ConsoleFrame? displayFrame;Conversation? displayOriginal,displayRecord;long displayChecked;
+ ConsoleFrame? displayFrame;Conversation? displayOriginal,displayRecord;long displayChecked=-3000;
  internal void Retry(){records=new();displayFrame=null;displayOriginal=displayRecord=null;displayChecked=-3000;}
  internal static bool IsOriginal(Conversation? value)=>value!=null&&value.readState=="ready"&&value.source is "record" or "remote";
  // This projection is only for the selected conversation view. The request,
  // attachment, and notification paths continue to use Read and their own proof.
  internal Conversation? ForDisplay(ConsoleFrame frame,Conversation? ordinary){
-  if(ordinary?.source!="unavailable"||!frame.complete)return ordinary;
+  if(!frame.complete||!(ordinary?.source=="unavailable"||ordinary is {source:"start",readState:"pending"}))return ordinary;
   long now=Environment.TickCount64;
-  if(now-displayChecked>=3000){
+  if(now-displayChecked>=3000||displayFrame?.title!=frame.title){
    displayChecked=now;displayFrame=frame;
    var original=LocalDaemonFeed.ReadViewportDisplay(frame);
    if(!ReferenceEquals(original,displayOriginal)){
     displayOriginal=original;displayRecord=original is {requests.Length:>0}?original with{requests=Array.Empty<QueuedQuestion>()}:original;
    }
   }
-  return ReferenceEquals(displayFrame,frame)&&displayRecord!=null?displayRecord:ordinary;
+  return displayRecord!=null&&displayFrame!=null&&(ReferenceEquals(displayFrame,frame)||displayFrame.SameAs(frame))?displayRecord:ordinary;
  }
  internal Conversation? Read(ConsoleFrame frame){
   bool side=Regex.IsMatch(frame.text,@"(?im)^\s*Side from main thread\b");

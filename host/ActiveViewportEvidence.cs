@@ -51,6 +51,11 @@ internal static class ActiveViewportEvidence {
   return matches.Length==1?matches[0]:null;
  }
 
+ internal static string? UniqueIndexedThread(string title,IReadOnlyDictionary<string,string> names){
+  var ids=names.Where(kv=>SameTitle(title,kv.Value)).Take(2).Select(kv=>kv.Key).ToArray();
+  return ids.Length==1?ids[0]:null;
+ }
+
  static bool SameTitle(string title,string name){
   title=title.Trim();
   if(title.Length>2&&title[0]>='\u2800'&&title[0]<='\u28ff'&&char.IsWhiteSpace(title[1]))title=title[2..].TrimStart();

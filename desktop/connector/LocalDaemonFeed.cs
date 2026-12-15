@@ -96,11 +96,21 @@ internal static class LocalDaemonFeed {
   string identity=Identity(frame);
   if(identity.Length==0)return null;
   Catalog snapshot;lock(gate)snapshot=catalog;
-  if(!snapshot.available||Daemon()?.key!=snapshot.daemon)return null;
-  var match=ActiveViewportEvidence.Find(frame,identity,snapshot.candidates,Path.Combine(home,"session_index.jsonl"),useIndependentQuestions:true);
+  if(snapshot.candidates.Length==0||Daemon()?.key!=snapshot.daemon)return null;
+  string index=Path.Combine(home,"session_index.jsonl");
+  var turn=ExactTurnDisplay.Find(frame,snapshot.candidates,index,snapshot.available);
+  if(turn==null&&!snapshot.available)return null;
+  var match=turn??ActiveViewportEvidence.Find(frame,identity,snapshot.candidates,index,useIndependentQuestions:true);
   if(match==null||!Compatible(frame,match.conversation))return null;
   var confirmed=ReloadVerified(match,snapshot.daemon);
-  return confirmed!=null&&Identity(frame)==identity&&Compatible(frame,confirmed.conversation)?confirmed.conversation:null;
+  if(confirmed==null||Identity(frame)!=identity||!Compatible(frame,confirmed.conversation))return null;
+  if(turn!=null){
+   var owner=Daemon();
+   if(owner==null||owner.Value.key!=snapshot.daemon||
+      !CodexFeed.Owners(Path.Combine(home,"thread-writer-locks",confirmed.conversation.id+".lock")).Contains(owner.Value.pid)||
+      ExactTurnDisplay.Find(frame,[confirmed],index,snapshot.available)==null)return null;
+  }
+  return confirmed.conversation;
  }
  internal static Candidate? UniqueExactQuestions(ConsoleFrame frame,Candidate[] candidates){
   var anchors=Anchors(frame);

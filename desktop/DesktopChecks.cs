@@ -70,7 +70,7 @@ internal static class DesktopChecks {
   check(tab.Messages.SequenceEqual(rows),"Neither a command receipt nor an appended command replaces existing chat rows");
   tab.ConfirmSent(original.id,9,"/model",["example.png"]);
   check(tab.Messages[^1].Text.Contains("example.png"),"A file caption that resembles a command remains visible");
-  var fresh=new DesktopTab(target);fresh.ConfirmStart("/resume","");
+  var fresh=new DesktopTab(target){NewIdentity="fixture"};fresh.ConfirmStart("/resume");
   check(fresh.Messages.Count==0&&!fresh.AwaitingFirstRecord,"A first command is not a pending first chat message");
  }
  internal static void Run(){

@@ -246,6 +246,7 @@ public partial class DesktopWindow : Window {
   string[] attachments=terminal?[]:view.Attachments.ToArray();
   if(string.IsNullOrWhiteSpace(text)&&attachments.Length==0)return;
   bool start=!demo&&!terminal&&tab.NewIdentity.Length>0;
+  bool echo=tab.CanEcho(terminal);
   if(start&&attachments.Length>0){Error("첫 메시지를 보낸 뒤 첨부할 수 있습니다. 선택한 첨부는 유지됩니다.");return;}
   if(!demo&&attachments.Length>0&&(!tab.Ready||tab.Original==null)){Error("첨부할 대화 원본을 확인하지 못했습니다. 선택한 첨부는 유지됩니다.");return;}
   long draftVersion=view.DraftVersion;
@@ -260,9 +261,9 @@ public partial class DesktopWindow : Window {
    bool followSend=sameView&&!terminal&&(attachments.Length>0||!ChatCommands.Standalone(text));
    if(followSend){SaveVisiblePosition(true);changingScroll=true;}
    // Plain Enter and raw shell input have no conversation receipt.
-   if(thread.Length>0&&(!terminal||tab.Ready&&text.Length>0))
+   if(echo&&thread.Length>0)
     tab.ConfirmSent(thread,after,text,attachments,deliveredImages);
-   else if(!terminal&&thread.Length==0&&ReferenceEquals(tab.View(false),view))tab.ConfirmStart(text,thread);
+   else if(start&&ReferenceEquals(tab.View(false),view))tab.ConfirmStart(text);
    if(view.DraftVersion==draftVersion){view.Draft="";if(sameView)LoadComposer();}
    foreach(string attachment in attachments)view.Attachments.Remove(attachment);
    if(selected==tab)AttachmentLabel();

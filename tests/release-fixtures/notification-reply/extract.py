@@ -36,11 +36,11 @@ for name in ['MessageSend','SentEchoes','ChatCommands']:
 f=out/'LinkService.java';s=f.read_text(encoding='utf8').replace('boolean ready=true;', 'boolean ready=true;final SentEchoes sentMessages=new SentEchoes();final MessageSend messageSend=new MessageSend(this);java.util.Map<String,JSONObject> messageReceipts=new java.util.HashMap<>();JSONObject pendingMessage(String pc){return messageReceipts.get(pc);}boolean savePendingMessage(String pc,JSONObject value){if(value==null)messageReceipts.remove(pc);else messageReceipts.put(pc,value);return true;}');f.write_text(s,encoding='utf8')
 f=out/'com/terminallink/remote/MainActivity.java';s=f.read_text(encoding='utf8')
 actual=(r/'android/src/com/terminallink/remote/MainActivity.java').read_text(encoding='utf8')
-callback=actual[actual.index(' void sentMessage('):actual.index(' void sendEnter(')]
+callback=actual[actual.index(' boolean canEchoMessage('):actual.index(' void sendEnter(')]
 callback=callback.replace('void sentMessage(String session,String thread,String text,boolean pending,boolean hideEcho){','void sentMessage(String session,String thread,String text,boolean pending,boolean hideEcho){confirmed++;')
 s=s[:s.rfind('}')]+'''int refreshes,confirmed;final Object composeOwner=new Object();long composeRevision;String selectedId="",status="";
 static class Editor {String value="";String getText(){return value;}void setText(String s){value=s;}}
-static class Terminal {String thread="";int refreshes,latestCalls;void refreshSent(){refreshes++;}void latest(){latestCalls++;}}
+static class Terminal {String thread="",session="tab",readError="",source="record";boolean conversationMode=true,newConversation;org.json.JSONArray originalMessages=new org.json.JSONArray();int refreshes,latestCalls;void refreshSent(){refreshes++;}void latest(){latestCalls++;}}
 static class TabBadges {void schedule(){}}
 boolean resumed=true;final TabBadges unreadTabs=new TabBadges();
 Editor compose=new Editor();Terminal terminal=new Terminal();void setComposerStatus(String text){status=text;}void refreshSendState(){refreshes++;}

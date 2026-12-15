@@ -15,7 +15,7 @@ final class SentEchoes {
  static long last(JSONArray messages){long seq=0;if(messages!=null)for(int i=0;i<messages.length();i++){JSONObject m=messages.optJSONObject(i);if(m!=null)seq=Math.max(seq,m.optLong("sequence"));}return seq;}
  void add(String session,String thread,long after,String text,String[] files){add(session,thread,after,text,files,0);}
  void add(String session,String thread,long after,String text,String[] files,int images){
-  if(!thread.isEmpty())pending.add(new Receipt(session,thread,after,text,files,images,--serial));
+  if(!thread.isEmpty()&&!thread.startsWith("start:"))pending.add(new Receipt(session,thread,after,text,files,images,--serial));
  }
  long nextNotice(String session,String thread){
   long time=now(),delay=Long.MAX_VALUE;

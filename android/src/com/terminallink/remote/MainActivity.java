@@ -329,6 +329,11 @@ public final class MainActivity extends Activity {
    else if(!send.awaiting()&&android.text.TextUtils.equals(composerStatus.getText(),"이전 탭의 전송 결과를 확인하세요."))setComposerStatus("");
   }
  }
+ boolean canEchoMessage(String session,String thread){
+  return terminal!=null&&terminal.conversationMode&&!terminal.newConversation&&terminal.readError.isEmpty()
+   &&("record".equals(terminal.source)||"remote".equals(terminal.source))&&terminal.originalMessages!=null
+   &&selectedId.equals(session)&&session.equals(terminal.session)&&!thread.isEmpty()&&!thread.startsWith("start:")&&thread.equals(terminal.thread);
+ }
  void sentMessage(String session,String thread,String text,boolean pending){
   sentMessage(session,thread,text,pending,false);
  }

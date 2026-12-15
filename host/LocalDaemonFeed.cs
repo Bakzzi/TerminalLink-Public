@@ -97,11 +97,21 @@ internal static partial class LocalDaemonFeed {
   string identity=Identity(frame);
   if(identity.Length==0||ShellActive(frame)||Regex.IsMatch(frame.text,@"(?im)^\s*Side from main thread\b"))return null;
   Catalog snapshot;lock(gate)snapshot=catalog;
-  if(!snapshot.available||Daemon()?.key!=snapshot.daemon)return null;
-  var match=ActiveViewportEvidence.Find(frame,snapshot.candidates,Path.Combine(home,"session_index.jsonl"));
+  if(snapshot.candidates.Length==0||Daemon()?.key!=snapshot.daemon)return null;
+  string index=Path.Combine(home,"session_index.jsonl");
+  var turn=ExactTurnDisplay.Find(frame,snapshot.candidates,index,snapshot.available);
+  if(turn==null&&!snapshot.available)return null;
+  var match=turn??ActiveViewportEvidence.Find(frame,snapshot.candidates,index);
   if(match==null||!Compatible(frame,match.conversation))return null;
   var confirmed=ReloadVerified(match,snapshot.daemon);
-  return confirmed!=null&&Identity(frame)==identity&&Compatible(frame,confirmed.conversation)?confirmed.conversation:null;
+  if(confirmed==null||Identity(frame)!=identity||!Compatible(frame,confirmed.conversation))return null;
+  if(turn!=null){
+   var owner=Daemon();
+   if(owner==null||owner.Value.key!=snapshot.daemon||
+      !CodexFeed.Owners(Path.Combine(home,"thread-writer-locks",confirmed.conversation.id+".lock")).Contains(owner.Value.pid)||
+      ExactTurnDisplay.Find(frame,[confirmed],index,snapshot.available)==null)return null;
+  }
+  return confirmed.conversation;
  }
  static Candidate? ReloadVerified(Candidate candidate,string daemon){
   try{

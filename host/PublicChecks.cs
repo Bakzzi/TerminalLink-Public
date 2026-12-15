@@ -6,6 +6,15 @@ namespace TerminalLink;
 internal static class PublicChecks {
  internal static void Run(){
   var lines=new List<string>();void Check(bool ok,string name){if(!ok)throw new Exception(name);lines.Add("PASS "+name);}
+  var shortTurn=new ConsoleFrame("Fixture turn | workspace","› 안녕\n\n• 반가워요!\n  Worked for 2s • 8:54 AM\n\n» Ask Codex to do anything\n? for shortcuts",120,7,2,5,[]);
+  string turnId=Guid.NewGuid().ToString(),turnIndex=Path.GetTempFileName();
+  try{
+   File.WriteAllText(turnIndex,JsonSerializer.Serialize(new{id=turnId,thread_name="Fixture turn"})+"\n");
+   var originalTurn=new LocalDaemonFeed.Candidate("fixture",new(turnId,[new("user","","안녕",1),new("assistant","final_answer","반가워요!",2)],false));
+   Check(ExactTurnDisplay.Find(shortTurn,[originalTurn],turnIndex)==originalTurn,"a short Hangul reply is identified by both sides of an indexed turn");
+   Check(ExactTurnDisplay.Find(shortTurn with{text=shortTurn.text.Replace("반가워요!","반가워요")},[originalTurn],turnIndex)==null&&
+     ExactTurnDisplay.Find(shortTurn with{title="Other"},[originalTurn],turnIndex)==null,"a partial answer or wrong tab never supplies chat");
+  }finally{File.Delete(turnIndex);}
   NativeMessageChecks.Run(Check);
   NativeComposerChecks.Run(Check);
   CodexControlChecks.Run(Check);

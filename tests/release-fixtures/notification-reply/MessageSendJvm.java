@@ -33,6 +33,17 @@ public class MessageSendJvm {
   restored.start("tab","thread","help",1);
   restored.result(MainActivity.obj("request",restored.request,"ok",true));
   check(s.sentMessages.pending.size()==3,"A cancelled slash or one on another tab cannot suppress ordinary words");
+  a.terminal.conversationMode=false;
+  restored.start("tab","thread","from the shell",1);String rawId=restored.request;
+  restored.fail("Disconnected");a.terminal.conversationMode=true;
+  restored=new MessageSend(s);restored.forPc(s.pin);restored.result(MainActivity.obj("request",rawId,"ok",true));
+  check(s.sentMessages.pending.size()==3,"A recovered raw terminal acknowledgement cannot leak into a bound chat");
+  a.terminal.readError="missing";
+  restored.start("tab","thread","stale thread",1);a.terminal.readError="";
+  restored.result(MainActivity.obj("request",restored.request,"ok",true));
+  restored.start("tab","thread","old thread",1);a.terminal.thread="new";
+  restored.result(MainActivity.obj("request",restored.request,"ok",true));a.terminal.thread="thread";
+  check(s.sentMessages.pending.size()==3,"Both send time and acknowledgement must refer to the same readable record");
   a.compose.setText("/status");restored.start("tab","thread","/status",1);
   restored.result(MainActivity.obj("request",restored.request,"ok",false,"delivery","rejectedBeforeWrite","message","fixture failure"));
   check(a.compose.getText().equals("/status")&&restored.error.equals("fixture failure"),"A failed command preserves the draft and error");
@@ -60,7 +71,7 @@ public class MessageSendJvm {
   check(batch.project("s","t",log).length()==5,"Old user, synthetic and assistant entries are not acknowledgements");
   log.put(user(full,8));check(batch.project("s","t",log)==log&&batch.pending.isEmpty(),"Late original confirms the input without resending");
   SentEchoes early=new SentEchoes();early.add("tab","thread",1,"Repeated",new String[0]);check(early.project("tab","thread",original)==original,"Original arriving before acknowledgement does not duplicate");
-  LinkService s=new LinkService();s.viewer=new MainActivity();s.readyMessage.put("messageSubmit",1);MessageSend send=s.messageSend;
+  LinkService s=new LinkService();s.viewer=new MainActivity();s.viewer.selectedId="tab";s.viewer.terminal.thread="thread";s.readyMessage.put("messageSubmit",1);MessageSend send=s.messageSend;
   check(send.start("tab","thread","Question",1)&&send.busy&&s.sent.size()==1,"Send enters pending state and uses acknowledged message protocol");
   check(!send.start("tab","thread","Duplicate",1)&&s.sent.size()==1,"Pending submit cannot send twice");
   String request=send.request;check(!send.result(MainActivity.obj("request","wrong","ok",true))&&send.busy,"Other request acknowledgements cannot unlock input");
@@ -80,9 +91,9 @@ public class MessageSendJvm {
   check(command.optString("kind").equals("startMessage")&&command.optString("identity").equals("console/native")&&command.optString("id").equals("fresh"),"First message carries the selected native identity, not a fabricated original thread");
   check(!send.startNew("fresh","start:console/native","Duplicate")&&s.sent.size()==before+1,"Pending first message cannot submit twice");
   send.result(MainActivity.obj("request",send.request,"ok",true));
-  check(!send.busy&&s.sentMessages.project("fresh","start:console/native",new JSONArray()).length()==1,"Acknowledged first message displays immediately");
+  check(!send.busy&&s.sentMessages.project("fresh","start:console/native",new JSONArray()).length()==0,"A first terminal write cannot invent a conversation");
   JSONArray arrived=new JSONArray().put(user("First",1));
-  check(s.sentMessages.project("fresh","actual-original",arrived)==arrived,"The real first message replaces its startup receipt without duplication");
+  check(s.sentMessages.project("fresh","actual-original",arrived)==arrived,"Only the real first message appears on arrival");
   s.readyMessage.put("nativeMessageSubmit",1);
   check(send.nativeSubmit(),"Connector advertises selected-console ordinary sends independently of history");
   check(send.start("selected-tab","","No readable original",0),"An empty original identity does not block an ordinary native send");

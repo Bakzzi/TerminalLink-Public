@@ -131,7 +131,7 @@
                   {
                       "source": "host/LocalDaemonFeed.cs",
                       "path": "desktop/connector/LocalDaemonFeed.cs",
-                      "sha256": "22b23c3cd819a5280435af15c1c71bd170f5d0591f8dfe648c3185c2156a999a",
+                      "sha256": "0b8f443d2bfa388f31142ed9af6c88920bd7df8adc78ab8f613b8cb5f007db10",
                       "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
                   },
                   {
@@ -162,6 +162,7 @@
         "host/ImageUploads.cs": "2b8c7d99c5a8b0a8457db6e95b955033f3844d6effaf9f9feb4342433dc272b2",
         "host/DisplayText.cs": "6b17038bcae61a69bd635946603da70bce065f41f725fdc26c2bfaaa4cf0e45f",
         "host/Protocol.cs": "b0665ed0999c9bb05b20956823eafff6aa6bd16fce2c42889fa612e1a0bfa5c3",
+        "host/ExactTurnDisplay.cs": "2f9ef31cbc83f2475d3c42dec2cc17efba9f4a96bded918236647c8eb4c6b9ca",
         "host/CloseTerminal.cs": "b817e27de9ef950e3a1e5f6416ea42758a1db27839e257cd433e522b63480836"
     }
 }

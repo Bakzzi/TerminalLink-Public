@@ -32,7 +32,8 @@ internal sealed class DesktopRecordLookup {
   if(ordinary?.source!="unavailable")return ordinary;
   long now=Environment.TickCount64;
   lock(sync){
-   if(now-displayChecked<3000)return ReferenceEquals(displayFrame,frame)&&displayRecord!=null?displayRecord:ordinary;
+   if(now-displayChecked<3000&&displayFrame?.title==frame.title)
+    return displayRecord!=null&&(ReferenceEquals(displayFrame,frame)||displayFrame.SameAs(frame))?displayRecord:ordinary;
    displayChecked=now;
   }
   var original=LocalDaemonFeed.ReadViewportDisplay(frame);

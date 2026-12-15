@@ -58,8 +58,8 @@ public partial class DesktopWindow {
    Check(Composer.IsEnabled&&Composer.Text==""&&first.Messages.Any(m=>m.Text=="Retry this message"),"success immediately displays the message and enables a fresh draft");
    first.Ready=false;first.Error="Synthetic original history unavailable";RenderState();
    Check(SendButton.IsEnabled&&Composer.IsEnabled,"history read failure leaves the selected native terminal composer usable");
-   Composer.Text="Send while history is unavailable";DemoSend=()=>Task.CompletedTask;await Send();
-   Check(first.Messages.Any(m=>m.Text=="Send while history is unavailable")&&Composer.Text==""&&first.Error.Length>0,"successful ordinary send appears while the independent history error remains visible");
+   var held=first.Messages.ToArray();Composer.Text="Send while history is unavailable";DemoSend=()=>Task.CompletedTask;await Send();
+   Check(first.Messages.SequenceEqual(held)&&Composer.Text==""&&first.Error.Length>0,"unbound terminal submission completes without changing the last verified conversation");
    first.Ready=true;first.Error="";Composer.Text="Next draft while sending";
    int opened=0;DemoConfirmAdd=_=>false;DemoOpenTab=_=>{opened++;return Task.FromResult(first.Target);};
    AddTabButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
