@@ -84,6 +84,25 @@ public partial class DesktopWindow {
   RequestCard Open(QueuedQuestion question,bool free=true)=>new(tab,question,Answer,free);
   var card=Open(q);
   check(!tab.HasDraft,"opening a question does not produce an update-blocking draft");
+  {
+   var local=new DesktopTab(tab.Target);
+   var pinned=q with{id="call-local:0",turn="turn-a"};
+   var record=conversation with{id=Guid.NewGuid().ToString("D"),requests=[pinned]};
+   local.Accept(frame,record);
+   int writes=0;var sent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+   var retained=new RequestCard(local,pinned,(choice,text,status)=>{
+    if(!status&&choice==-1&&text=="확인")writes++;return sent.Task;
+   });
+   retained.Draft.Text="확인";
+   local.Accept(frame,null);retained.Refresh();
+   check(retained.SendButton.IsEnabled,"a retained local request can start verification while the display read is pending");
+   var first=retained.Submit();await retained.Submit();
+   check(writes==1&&retained.Sending,"a single local direct answer survives a transient display miss without a second dispatch");
+   sent.SetResult();await first;
+   check(retained.Complete&&!local.HasDraft,"acceptance closes the retained local editor");
+   local.Accept(frame,record with{requests=[pinned with{turn="other"}]});
+   check(!local.CanSubmitRequest(record.id,pinned),"a changed turn cannot use an older retained card");
+  }
   await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);card.UpdateLayout();
   card.QuestionText.Select(2,7);
   check(card.QuestionText.IsReadOnly&&card.QuestionText.SelectedText==q.title.Substring(2,7),"request question is selectable and cannot be edited");

@@ -90,6 +90,11 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
   return draft.Question.id.Length>0||Request is {} current&&SameRequest(current,draft.Question);
  }
  internal static bool SameRequest(QueuedQuestion left,QueuedQuestion right)=>left.id==right.id&&left.turn==right.turn&&left.title==right.title&&left.options.SequenceEqual(right.options);
+ // The reader can be between frames when a retained question is clicked.
+ // Only a pinned local request may ask the connector to revalidate it.
+ internal bool CanSubmitRequest(string thread,QueuedQuestion question)=>CanClose&&MatchesRequest(thread,question)&&
+  (Ready||question.id.Length>0&&question.turn.Length>0&&Guid.TryParseExact(thread,"D",out _)&&
+   Original?.source=="record"&&Frame is {} f&&!LocalDaemonFeed.ShellActive(f)&&NewIdentity.Length==0);
  internal bool MatchesRequest(string thread,QueuedQuestion question){
   if(Original?.id!=thread||Ended(thread,question))return false;
   if(question.id.Length==0)return Request is {} current&&SameRequest(current,question);
@@ -145,6 +150,9 @@ internal sealed class DesktopTab : INotifyPropertyChanged {
  internal void EndRequest(string thread,QueuedQuestion q){
   if(q.id.Length==0)return;
   retired[(thread,q.id)]=q;
+  ForgetSubmission(thread,q);
+ }
+ internal void ForgetSubmission(string thread,QueuedQuestion q){
   if(RequestSubmissions.TryGetValue((thread,q.id),out var current)&&SameRequest(current.Question,q))
    RequestSubmissions.TryRemove(new KeyValuePair<(string,string),PendingRequest>((thread,q.id),current));
  }
@@ -391,7 +399,7 @@ internal sealed class DesktopSession : IDisposable {
   }finally{gate.Release();}
  }
  internal async Task Answer(DesktopTab tab,string thread,QueuedQuestion question,int choice,string text,CancellationToken ct,bool statusOnly=false){
-  if(!statusOnly&&(!tab.Ready||!tab.MatchesRequest(thread,question)))throw new IOException("요청 원본을 다시 확인해 주세요. 작성한 답변은 유지됩니다.");
+  if(!statusOnly&&!tab.CanSubmitRequest(thread,question))throw new IOException("요청 원본을 다시 확인해 주세요. 작성한 답변은 유지됩니다.");
   if(question.id.Length>0){
    var identity=(thread,question.id);
    bool pending=tab.RequestSubmissions.TryGetValue(identity,out var receipt);
@@ -402,15 +410,16 @@ internal sealed class DesktopSession : IDisposable {
     pending=!ReferenceEquals(next,receipt);
    }
    string nonce=receipt!.SubmissionId;
-   var command=pending?JsonSerializer.SerializeToElement(new{op="requestStatus",request=nonce,id=tab.Id}):JsonSerializer.SerializeToElement(new{op="notificationInput",request=nonce,id=tab.Id,kind="request",thread,requestKey=question.id,question=question.title,choices=question.options.Length>0?question.options.Append("직접 입력").ToArray():question.options,choice,text});
+   void ForgetReceipt()=>tab.RequestSubmissions.TryRemove(new KeyValuePair<(string,string),PendingRequest>(identity,receipt));
+   var command=pending?JsonSerializer.SerializeToElement(new{op="requestStatus",request=nonce,id=tab.Id}):JsonSerializer.SerializeToElement(new{op="notificationInput",request=nonce,id=tab.Id,kind="request",thread,requestKey=question.id,requestTurn=question.turn,question=question.title,choices=question.options.Length>0?question.options.Append("직접 입력").ToArray():question.options,choice,text});
    JsonElement result;
-   try{result=await RequestClient.Send(command,ct);}catch(RequestNotSentException)when(!pending){tab.RequestSubmissions.TryRemove(identity,out _);throw;}catch(Exception e)when(e is IOException or TimeoutException or OperationCanceledException){throw new RequestPendingException("전송 결과를 확인하고 있습니다. "+e.Message);}
-   if(result.Bool("ok")&&result.Str("delivery")=="Accepted"){tab.RequestSubmissions.TryRemove(identity,out _);return;}
+   try{result=await RequestClient.Send(command,ct);}catch(RequestNotSentException)when(!pending){ForgetReceipt();throw;}catch(Exception e)when(e is IOException or TimeoutException or OperationCanceledException){throw new RequestPendingException("전송 결과를 확인하고 있습니다. "+e.Message);}
+   if(result.Bool("ok")&&result.Str("delivery")=="Accepted"){ForgetReceipt();return;}
    if(result.Bool("requestEnded")){
     tab.EndRequest(thread,question);
     throw new IOException("원본에서 종료된 요청입니다. 답변 접수는 확인되지 않았습니다.");
    }
-   if(result.Str("delivery")=="Rejected"){tab.RequestSubmissions.TryRemove(identity,out _);throw new IOException(result.Str("message"));}
+   if(result.Str("delivery")=="Rejected"){ForgetReceipt();throw new IOException(result.Str("message"));}
    if(result.Str("submissionId") is {Length:>0} canonical)tab.RequestSubmissions.TryUpdate(identity,new(thread,question,canonical),receipt!);
    throw new RequestPendingException(result.Str("message"));
   }

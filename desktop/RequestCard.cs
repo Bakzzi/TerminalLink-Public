@@ -109,7 +109,7 @@ internal sealed class RequestCard : Wpf.Border {
   if(Sending||Complete)return;
   Refresh();
   if(statusOnly&&!Pending)return;
-  if(Complete||!Pending&&(!tab.Ready||!tab.CanClose||!Matches()))return;
+  if(Complete||!Pending&&(!tab.CanSubmitRequest(Thread,Question)||!Matches()))return;
   int choice=-1;string text="";
   if(!Pending){
    choice=AllowFree?directChoice:Selected;
@@ -153,7 +153,7 @@ internal sealed class RequestCard : Wpf.Border {
  void Finish(){
   if(Complete)return;
   Complete=true;Pending=false;tab.RequestDrafts.Remove(draftKey);
-  if(Question.id.Length>0)tab.RequestSubmissions.TryRemove((Thread,Question.id),out _);
+  tab.ForgetSubmission(Thread,Question);
  }
  internal void ObserveReceipt(Conversation? original){
   if(Complete||receipt==null||ReferenceEquals(inspected,original)||original?.id!=Thread)return;
@@ -172,7 +172,7 @@ internal sealed class RequestCard : Wpf.Border {
   }
   if(!checking&&!Sending&&Pending&&!life.IsCancellationRequested&&(checkUntil==0||Environment.TickCount64<checkUntil)&&Question.id.Length>0&&
      tab.RequestSubmissions.ContainsKey((Thread,Question.id)))_=FollowReceipt();
-  bool same=Matches(),ready=tab.Ready&&same&&tab.CanClose;
+  bool same=Matches(),ready=same&&tab.CanSubmitRequest(Thread,Question);
   expired=!Pending&&!Sending&&(ended||tab.Ready&&tab.Original?.id==Thread&&!same&&(Question.id.Length==0||tab.Original.requests!=null));
   Draft.IsReadOnly=Sending||Pending||expired;
   bool previous=tab.Original?.id!=Thread;

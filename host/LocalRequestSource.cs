@@ -18,7 +18,7 @@ internal static partial class LocalDaemonFeed {
  internal static RequestStart? BoundRequest(ConsoleFrame frame,Conversation chat,string item,string identity,
      Catalog snapshot,string? linked,LocalBindingStore saved){
   if(identity.Length==0||snapshot.daemon.Length==0||chat.LocalCursor is not {} cursor||
-     cursor.Thread!=chat.id||chat.requests?.FirstOrDefault(q=>q.id==item) is not {} question||
+     cursor.Thread!=chat.id||chat.requests?.Where(q=>q.id==item).Take(2).ToArray() is not [var question]||
      snapshot.candidates.Count(c=>c.conversation.id==chat.id)!=1||
      !snapshot.candidates.Any(c=>c.conversation.id==chat.id&&c.path==cursor.Path)||
      !Compatible(frame,chat))return null;
@@ -32,6 +32,47 @@ internal static partial class LocalDaemonFeed {
   if(snapshot.candidates.Any(c=>c.conversation.id!=chat.id&&c.conversation.requests?.Any(q=>Normal(q.title)==title)==true))
    throw new IOException("같은 질문이 여러 개입니다. 터미널에서 선택하세요.");
   return new(cursor,identity,snapshot.daemon);
+ }
+ // Desktop and the connector have separate display caches. A local IPC answer
+ // can beat connector discovery. Resolve the selected writer independently,
+ // without importing a link into the connector or granting it to other actions.
+ internal sealed record DesktopRequest(Conversation Chat,RequestStart Start);
+ internal static DesktopRequest? RecoverDesktopRequest(ConsoleFrame? frame,string thread,string item){
+  if(frame==null||!Guid.TryParseExact(thread,"D",out var id)||string.IsNullOrEmpty(item)||
+     ShellActive(frame)||Regex.IsMatch(frame.text,@"(?im)^\s*Side from main thread\b"))return null;
+  var identity=Identity(frame);
+  if(identity.Length==0||Daemon() is not {} owner)return null;
+  if(!CodexPaths.Rollouts.Read().ByThread.TryGetValue(id,out var paths)||paths.Length!=1)return null;
+  string path=paths[0];
+  if(!CodexFeed.Owners(Path.Combine(home,"thread-writer-locks",thread+".lock")).Contains(owner.pid)||
+     !CodexFeed.Owners(path).Contains(owner.pid))return null;
+  var owned=ReadOwnedRecords(paths,new(StringComparer.OrdinalIgnoreCase){thread},p=>records.GetOrAdd(p,_=>new()).Read(p),out _);
+  if(owned is not [var target]||target.conversation.LocalCursor==null)return null;
+  Catalog snapshot;string? linked;
+  lock(gate){
+   snapshot=catalog;
+   linked=bindings.GetValueOrDefault(identity)??Saved.Restore(identity,owner.key,snapshot.candidates.Select(c=>c.conversation))?.id;
+  }
+  var directory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TerminalLinkDesktopPreview","daemon-record-links-v1");
+#if TESTING
+  if(Environment.GetEnvironmentVariable("TERMINALLINK_TEST_REQUEST_HOME") is {Length:>0} fixture)
+   directory=Path.Combine(fixture,"fixture-desktop");
+#endif
+  var start=CheckDesktopLink(frame,target,item,identity,owner.key,snapshot,linked,directory);
+  if(start==null||Identity(frame)!=identity||Daemon()?.key!=owner.key)return null;
+  return new(target.conversation,start);
+ }
+ internal static RequestStart? CheckDesktopLink(ConsoleFrame frame,Candidate target,string item,string identity,string daemon,
+     Catalog snapshot,string? linked,string directory){
+  var chat=target.conversation;
+  if(!LocalImageTarget.Accepts(chat,chat.id)||!chat.readOnly||target.path!=chat.LocalCursor?.Path||
+     snapshot.daemon.Length>0&&snapshot.daemon!=daemon||linked!=null&&linked!=chat.id)return null;
+  // No cached Restore here: Desktop may have removed or replaced the link.
+  var desktop=new LocalBindingStore(directory);
+  if(desktop.Restore(identity,daemon,[chat])==null)return null;
+  var candidates=snapshot.candidates;
+  if(!candidates.Any(c=>c.conversation.id==chat.id))candidates=[..candidates,target];
+  return BoundRequest(frame,chat,item,identity,new(daemon,candidates,false),linked,desktop);
  }
  internal sealed class RequestSource(RequestStart start,string thread){
   readonly VerifiedRecordReader reader=new(start.Cursor);

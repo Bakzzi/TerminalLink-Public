@@ -103,14 +103,40 @@ internal sealed class NativeRequestService : IDisposable {
                 return Result(savedSubmission);
             }
             var chat = terminal.Conversation;
-            if (!ConversationReader.IsOriginal(chat) || chat!.id != message.Str("thread")) {
+            string thread=message.Str("thread"),item=message.Str("requestKey");
+            bool desktopLocal=receiptOwner=="desktop"&&Guid.TryParseExact(thread,"D",out _);
+            LocalDaemonFeed.DesktopRequest? recovered=null;
+            if (!ConversationReader.IsOriginal(chat) || chat!.id != thread) {
                 terminal.Retry();
-                long until = Environment.TickCount64 + 5000;
+                long until = Environment.TickCount64 + (desktopLocal?12000:5000), nextLookup=0;
                 while (Environment.TickCount64 < until) {
-                    await Task.Delay(100, token); chat = terminal.Conversation;
-                    if (ConversationReader.IsOriginal(chat) && chat!.id == message.Str("thread")) break;
+                    token.ThrowIfCancellationRequested();
+                    chat=terminal.Conversation;
+                    if (ConversationReader.IsOriginal(chat)) {
+                        if(desktopLocal||chat!.id==thread)break;
+                    }else if(desktopLocal&&Environment.TickCount64>=nextLookup){
+                        recovered=LocalDaemonFeed.RecoverDesktopRequest(terminal.ObservedFrame,thread,item);
+                        if(recovered!=null){chat=recovered.Chat;break;}
+                        nextLookup=Environment.TickCount64+750;
+                    }
+                    await Task.Delay(100,token);
                 }
             }
+            if(desktopLocal&&ConversationReader.IsOriginal(chat)&&chat!.id!=thread)
+                throw new IOException("답변할 대화가 변경되었습니다. 작성한 답변은 유지됩니다.");
+            Conversation? lagging=null;
+            if(desktopLocal&&recovered==null&&LocalImageTarget.Accepts(chat,thread)&&chat!.readOnly){
+                // A ready snapshot may predate the question, or lack its writer link.
+                // Replace only the observed snapshot, never a newly closed request.
+                var frame=terminal.ObservedFrame;
+                if(LocalDaemonFeed.ForRequest(frame,chat,thread,item)==null){
+                    recovered=LocalDaemonFeed.RecoverDesktopRequest(frame,thread,item);
+                    if(recovered!=null){lagging=chat;chat=recovered.Chat;}
+                }
+            }
+            if(desktopLocal&&chat?.requests?.Where(q=>q.id==item).Take(2).ToArray() is {Length:>0} matches&&
+                (matches.Length!=1||message.Str("requestTurn") is {Length:>0} expectedTurn&&matches[0].turn!=expectedTurn))
+                throw new IOException("다른 질문으로 바뀌었습니다. 작성한 답변은 유지됩니다.");
             Observe(id, chat);
             if(storageError.Length>0)throw new IOException(storageError);
             if(!ConversationReader.IsOriginal(chat)||chat!.id!=message.Str("thread"))throw new IOException("요청 원본을 확인하지 못했습니다. 작성한 답변은 유지됩니다.");
@@ -128,7 +154,7 @@ internal sealed class NativeRequestService : IDisposable {
             if(view.Life!=LifeState.Open)return Reply(nonce,false,"Rejected","이 요청은 종료되었습니다. 작성한 답변은 유지됩니다.",ended:manager.Ended(view.Definition.Key));
             var command = new AnswerCommand(nonce, view.Definition.Key, view.Revision, new() { [q.Id] = [answer] });
             long originalAfter=chat.messages.LastOrDefault()?.sequence??0;
-            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition,choice,chat), token,receiptOwner,originalAfter));
+            return Result(await manager.Submit(command, new Adapter(terminal, view.Definition,choice,chat,recovered?.Start,lagging), token,receiptOwner,originalAfter));
         } catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException) {
             var saved=manager.Status(nonce);
             if(saved?.Key.Instance==id&&saved.Key.Thread==message.Str("thread")&&saved.Key.Item==message.Str("requestKey"))return Result(saved);
@@ -141,7 +167,7 @@ internal sealed class NativeRequestService : IDisposable {
         _ => "답변 도착 여부를 확인 중입니다. 자동으로 다시 보내지 않습니다."
     }, result.Id,manager.Ended(result.Key));
     static JsonElement Reply(string nonce, bool ok, string delivery, string message, string submissionId = "",bool ended=false) => JsonSerializer.SerializeToElement(new { type = "notificationResult", request = nonce, ok, delivery, message, submissionId, requestEnded=ended });
-    sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null,int? selected = null,Conversation? observed=null) : IRequestAdapter, IRequestFailureInfo {
+    sealed class Adapter(EventHub.Terminal terminal, RequestDefinition? definition = null,int? selected = null,Conversation? observed=null,LocalDaemonFeed.RequestStart? recovered=null, Conversation? lagging=null) : IRequestAdapter, IRequestFailureInfo {
         public string RejectionCode { get; private set; }="RejectedBeforeWrite";
         public async Task<DispatchOutcome> Dispatch(AnswerCommand command, CancellationToken cancellation) {
             var q = definition?.Questions.Single();
@@ -158,8 +184,15 @@ internal sealed class NativeRequestService : IDisposable {
                 while(true){
                     var frame=terminal.ObservedFrame;
                     var chat=terminal.Conversation;
-                    if(ConversationReader.IsOriginal(chat)&&(chat!.id!=thread||chat.requests?.Any(x=>x.id==q.Id)!=true))
+                    if(ConversationReader.IsOriginal(chat)&&!ReferenceEquals(chat,lagging)&&(chat!.id!=thread||chat.requests?.Any(x=>x.id==q.Id&&x.turn==requestTurn)!=true))
                         throw new IOException("이미 끝난 요청입니다.");
+                    if(recovered!=null){
+                        if(frame==null||LocalDaemonFeed.Identity(frame)!=recovered.Identity||LocalDaemonFeed.ShellActive(frame))
+                            throw new IOException("답변할 터미널이 변경되었습니다.");
+                        // The worker revalidates the real console, lock, file prefix,
+                        // original request, and on-screen options before any input.
+                        resumeRequest=recovered;break;
+                    }
                     resumeRequest=(object?)LocalDaemonFeed.ForRequest(frame,chat,thread,q.Id)
                         ?? RemoteCodexFeed.ForRequest(frame,chat,thread,q.Id);
                     if(resumeRequest!=null||observed?.LocalCursor==null)break;

@@ -119,6 +119,23 @@ internal static class NativeRequestChecks {
   try{Start(frame,chat,partial with{candidates=[..partial.candidates,other]});}
   catch(IOException ex){rejected=Requests.RequestFailure.Code(ex.Message)=="ambiguous-request";}
   check(rejected,"restoring a cold request does not waive duplicate question protection");
+  var desktopDir=Path.Combine(scope,"desktop-only");
+  var desktop=new LocalBindingStore(desktopDir);
+  var empty=new LocalDaemonFeed.Catalog("",[],false);
+  LocalDaemonFeed.RequestStart? Recover(LocalDaemonFeed.Catalog snapshot,Conversation c,string? bound=null)=>
+   LocalDaemonFeed.CheckDesktopLink(frame,new(cursor.Path,c),question.id,identity,daemon,snapshot,bound,desktopDir);
+  check(Recover(empty,chat)==null,"a local client request cannot invent an editor binding");
+  desktop.Remember(identity,daemon,chat);
+  foreach(var state in new[]{empty,partial,partial with{available=true}}){
+   check(Recover(state,chat)==new LocalDaemonFeed.RequestStart(cursor,identity,daemon),"a verified Desktop-only question survives missing connector discovery");
+   check(Recover(state,chat,"another")==null&&Recover(state,chat with{requests=[]})==null&&
+    Recover(state,chat with{requests=[question,question]})==null&&Recover(state,chat with{messages=[new("user","","other",1)]})==null,
+    "live conflicts, closed or ambiguous requests and changed prefixes fail closed");
+  }
+  check(Recover(partial with{daemon="other"},chat)==null&&Recover(partial with{candidates=[new("wrong",chat)]},chat)==null,
+   "another daemon or conflicting catalog path cannot direct a desktop answer");
+  desktop.Forget(identity);
+  check(Recover(partial,chat)==null,"an expired Desktop link is not reused from an earlier read");
   restored.Forget(identity);
   check(Start(frame,chat,partial)==null,"loss of a protected link never creates a new request binding from a partial catalog");
  }
