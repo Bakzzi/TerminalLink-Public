@@ -91,7 +91,7 @@ internal sealed class ScreenView:IDisposable {
    if(!backend.Available)return Locked();
    if(frame==null){
     sources.Remove(source);
-    return Error("closed","창이 닫혔거나 최소화되었거나 모니터가 변경되었습니다. 목록을 다시 확인하세요.");
+    return Error("closed","창을 볼 수 없거나 모니터가 변경됐어요. 창을 화면 안에 표시하고 목록을 다시 확인하세요.");
    }
    if(frame.Width is <1 or >MaxEdge||frame.Height is <1 or >MaxEdge||frame.Bytes.Length is <1 or >MaxJpeg)
     return Error("size","화면 크기를 줄인 뒤 다시 시도하세요.");

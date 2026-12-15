@@ -226,6 +226,7 @@
 !/tests/screen-view/
 !/tests/screen-view/Fixture.csproj
 !/tests/screen-view/Program.cs
+!/tests/screen-view/OwnedWindow.cs
 !/tests/screen-view/ScreenViewJvm.java
 !/tests/screen-view/check.ps1
 !/tests/screen-view/README.md

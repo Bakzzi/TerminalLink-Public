@@ -12,6 +12,7 @@ internal sealed class ScreenViewCapture:IScreenViewBackend {
  delegate bool WindowCallback(nint window,nint state);
  [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback,nint state);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(nint window,StringBuilder text,int length);
+ [DllImport("user32.dll")] static extern nint GetWindow(nint window,uint command);
  [DllImport("user32.dll")] static extern nint MonitorFromPoint(Point point,uint flags);
  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint window,int attribute,out int value,int bytes);
  [DllImport("wtsapi32.dll",CharSet=CharSet.Unicode)] static extern bool WTSQuerySessionInformation(nint server,int session,int info,out nint data,out int length);
@@ -26,8 +27,22 @@ internal sealed class ScreenViewCapture:IScreenViewBackend {
   }
  }
 
- static bool Visible(nint window)=>Native.IsWindowVisible(window)&&!Native.IsIconic(window)
-  &&DwmGetWindowAttribute(window,14 /* DWMWA_CLOAKED */,out int cloaked,sizeof(int))==0&&cloaked==0;
+ // WGC rejected a form with a hidden owner, and a window touching the
+ // monitor by a single pixel produced a black frame. Apply the same check
+ // during discovery, before capture and after encoding. Never move the window.
+ internal static bool HasArea(Rectangle bounds,Rectangle display){
+  var area=Rectangle.Intersect(bounds,display);
+  return area.Width>1&&area.Height>1;
+ }
+ internal static bool Visible(nint window){
+  if(!Native.IsWindowVisible(window)||Native.IsIconic(window)||
+     DwmGetWindowAttribute(window,14 /* DWMWA_CLOAKED */,out int cloaked,sizeof(int))!=0||cloaked!=0)return false;
+  var owner=GetWindow(window,4 /* GW_OWNER */);
+  if(owner!=0&&!Native.IsWindowVisible(owner))return false;
+  var r=Native.Bounds(window);
+  var bounds=Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
+  return Screen.AllScreens.Any(s=>HasArea(bounds,s.Bounds));
+ }
 
  public List<ScreenSource> Sources(CancellationToken token){
   Reset();

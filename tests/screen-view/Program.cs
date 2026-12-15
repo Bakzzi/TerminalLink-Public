@@ -2,6 +2,15 @@ using System.Text.Json;
 using TerminalLink;
 using Windows.Graphics.Imaging;
 
+if(args.SequenceEqual(new[]{"--generated-window"})){
+ OwnedWindow.Check();
+ return;
+}
+var display=new Rectangle(-1920,0,1920,1080);
+if(ScreenViewCapture.HasArea(new(0,0,400,240),display)||ScreenViewCapture.HasArea(new(-1,0,400,240),display)||
+   !ScreenViewCapture.HasArea(new(-300,100,400,240),display))throw new Exception("window and monitor intersection");
+Console.WriteLine("PASS off-screen, one-pixel and partially visible window geometry");
+
 static void Check(bool result,string name){if(!result)throw new Exception(name);}
 static async Task<JsonElement> Reply(ScreenView view,string op="screenSources",string source=""){
  string requestId=Guid.NewGuid().ToString();
