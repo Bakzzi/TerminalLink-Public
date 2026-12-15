@@ -13,9 +13,10 @@ internal sealed class ConversationReader {
  internal Conversation? ForDisplay(ConsoleFrame frame,Conversation? ordinary){
   if(!frame.complete||!(ordinary?.source=="unavailable"||ordinary is {source:"start",readState:"pending"}))return ordinary;
   long now=Environment.TickCount64;
-  if(now-displayChecked>=3000||displayFrame?.title!=frame.title){
+  bool changed=displayFrame==null||!(ReferenceEquals(displayFrame,frame)||displayFrame.SameAs(frame));
+  if(now-displayChecked>=3000||changed&&(displayRecord!=null||displayFrame?.session!=frame.session||now-displayChecked>=350)){
    displayChecked=now;displayFrame=frame;
-   var original=LocalDaemonFeed.ReadViewportDisplay(frame);
+   var original=LocalDaemonFeed.ReadViewportDisplay(frame)??LocalDaemonFeed.Focus(frame)?.Original.conversation;
    if(!ReferenceEquals(original,displayOriginal)){
     displayOriginal=original;displayRecord=original is {requests.Length:>0}?original with{requests=Array.Empty<QueuedQuestion>()}:original;
    }

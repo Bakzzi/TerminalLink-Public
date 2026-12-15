@@ -91,6 +91,6 @@ internal static class ImageInput {
     ConsoleNative.SettleInput(write);
    },()=>ConsoleNative.SubmitAttachment(write));
    return new{notificationResult=request,ok=true,delivery="InputWritten",message="터미널에 첨부와 메시지를 입력했습니다. 대화 접수 여부는 별도로 확인합니다."};
-  }catch(Exception e){return new{notificationResult=request,ok=false,message=e.Message+(touched?" 자동으로 다시 보내지 않았습니다. 터미널 입력칸을 확인하세요.":"")};}
+  }catch(Exception e){return new{notificationResult=request,ok=false,neverWritten=!touched,message=e.Message+(touched?" 자동으로 다시 보내지 않았습니다. 터미널 입력칸을 확인하세요.":"")};}
  }
 }

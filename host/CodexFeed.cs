@@ -269,7 +269,8 @@ internal sealed class CodexFeed {
  [DllImport("rstrtmgr.dll",CharSet=CharSet.Unicode)]static extern int RmRegisterResources(uint handle,uint fileCount,string[] files,uint appCount,UniqueProcess[]? apps,uint serviceCount,string[]? services);
  [DllImport("rstrtmgr.dll")]static extern int RmGetList(uint handle,out uint needed,ref uint count,[In,Out] ProcessInfo[]? info,out uint reasons);
  [DllImport("rstrtmgr.dll")]static extern int RmEndSession(uint handle);
- internal static int[] Owners(string file)=>QueryOwners([file])??Array.Empty<int>();
+ internal static int[]? FileOwners(string file)=>QueryOwners([file]);
+ internal static int[] Owners(string file)=>FileOwners(file)??Array.Empty<int>();
  // A group can prove an owner is absent. A positive match must still come
  // from a single file, because the grouped result is the union of owners.
  internal static IEnumerable<string> FindOwned(string[] paths,HashSet<int> expected,Func<string[],int[]?>? query=null){

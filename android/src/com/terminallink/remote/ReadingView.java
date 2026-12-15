@@ -10,7 +10,8 @@ final class ReadingView extends LinearLayout {
  final MainActivity activity;final ScrollView scroll;final LinearLayout content,readNotice;final FrameLayout requests;final TextView body,readNoticeText;final TableTranscript tables;final Button conversationButton,terminalButton,retryButton,latestButton;
  String terminalText="";JSONArray messages=null,originalMessages=null;boolean conversationMode=false,modeChosen=false,earlierOmitted=false,newConversation=false,startPending=false;
  static final long READ_NOTICE_GRACE_MS=3000;
- boolean retainedReadMiss,showReadError;
+ boolean retainedReadMiss,showReadError,retryingRead;
+ final Runnable retryExpired=()->{retryingRead=false;renderReadNotice();};
  final Runnable showDelayedReadNotice=()->{if(retainedReadMiss){showReadError=true;renderReadNotice();}};
  String thread="",session="",renderedThread="",renderedSession="",renderedSource="",source="record";
  String renderedTerminal="",renderedTerminalSession="";
@@ -143,6 +144,7 @@ final class ReadingView extends LinearLayout {
   activity.updateWeekly(null);tables.clear();body.setVisibility(VISIBLE);
   hasRendered=false;renderedTerminal=renderedTerminalSession="";renderedThread=renderedSession=renderedSource="";
   conversationAtBottom=true;conversationY=0;conversationAnchor=null;cancelRestore();
+  finishReadRetry();
   if(activity.actions!=null)activity.actions.clear();
   thread="";session="";source="record";newConversation=false;startPending=false;readOnly=false;terminalText="";
   originalMessages=null;messages=null;modeChosen=false;conversationMode=loadingChat;
@@ -151,8 +153,17 @@ final class ReadingView extends LinearLayout {
   activity.updateInputTools(loadingChat);conversationButton.setEnabled(true);
   setReadError(ConversationStatus.error(null),false);showReadError=false;renderReadNotice();body.setText(message);
  }
- void retryConversation(){if(activity.ready&&activity.link!=null){activity.send(MainActivity.obj("op","conversationRetry","id",activity.selectedId));activity.setComposerStatus("대화 기록을 다시 확인합니다.");}else activity.connect();}
- void failed(String reason){model="";historyLoading=false;setReadError(reason,false);readOnly=true;render(false);}
+ void retryConversation(){
+  if(retryingRead||!session.equals(activity.selectedId))return;
+  if(!activity.ready||activity.link==null){activity.connect();return;}
+  retryingRead=true;
+  removeCallbacks(showDelayedReadNotice);
+  renderReadNotice();
+  postDelayed(retryExpired,10000);
+  activity.send(MainActivity.obj("op","conversationRetry","id",session));
+ }
+ void finishReadRetry(){retryingRead=false;removeCallbacks(retryExpired);}
+ void failed(String reason){finishReadRetry();model="";historyLoading=false;setReadError(reason,false);readOnly=true;render(false);}
  void resetHistory(){historyRevision="";historyStart=0;historyLoading=false;historyRetry=false;historyExpanded=false;}
  boolean hasRemoteHistory(){return !historyRevision.isEmpty()&&historyStart>0;}
  void historyUnavailable(){
@@ -170,16 +181,17 @@ final class ReadingView extends LinearLayout {
   retainedReadMiss=retainsHistory;
  }
  void renderReadNotice(){
-  boolean show=conversationMode&&showReadError;
+  boolean show=conversationMode&&(retryingRead||showReadError);
+  retryButton.setVisibility(retryingRead?GONE:VISIBLE);
   if(show){
-   String notice=retainedReadMiss?"최신 대화 기록을 갱신하지 못했습니다. 마지막으로 읽은 대화를 표시합니다.":readError;
+   String notice=retryingRead?"대화 기록을 다시 확인하고 있습니다…":retainedReadMiss?"최신 대화 기록을 갱신하지 못했습니다. 마지막으로 읽은 대화를 표시합니다.":readError;
    if(!TextUtils.equals(readNoticeText.getText(),notice))readNoticeText.setText(notice);
   }
   readNotice.setVisibility(show?VISIBLE:GONE);
  }
  void update(JSONObject frame){
   String nextSession=frame.optString("id",activity.selectedId);boolean sameSession=session.equals(nextSession);session=nextSession;
-  if(!sameSession){terminalText="";model="";}
+  if(!sameSession){finishReadRetry();terminalText="";model="";}
   if(frame.optBoolean("complete",true))terminalText=frame.optString("text");
   sourceColumns=frame.optInt("columns");sourceRows=frame.optInt("rows");
   if(!sameSession){thread="";source="unavailable";originalMessages=null;messages=null;newConversation=false;startPending=false;earlierOmitted=false;resetHistory();setReadError(ConversationStatus.error(null),false);}
@@ -188,6 +200,7 @@ final class ReadingView extends LinearLayout {
    boolean original=ConversationStatus.available(conversation);newConversation=ConversationStatus.starting(conversation);startPending=newConversation&&conversation.optString("readState").equals("pending");boolean available=original||newConversation;
    readOnly=!available||conversation.optBoolean("readOnly");
    if(available){
+    finishReadRetry();
     activity.updateWeekly(conversation);source=startPending?"starting":conversation.optString("source","record");
     String nextThread=conversation.optString("id");JSONArray received=conversation.optJSONArray("messages");
     String nextRevision=conversation.optString("historyRevision");

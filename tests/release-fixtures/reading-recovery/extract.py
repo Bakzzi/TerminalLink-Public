@@ -8,7 +8,7 @@ source = (android/'ReadingView.java').read_text(encoding='utf-8')
 fields = source[source.index(' String terminalText='):source.index(' boolean readScheduled;')]
 ack = source[source.index(' void acknowledgeVisible()'):source.index(' int fontSp;')]
 mode = source[source.index(' void selectMode('):source.index(' void font(')]
-update = source[source.index(' void failed('):source.index(' @Override protected void onAttachedToWindow()')]
+update = source[source.index(' void retryConversation('):source.index(' @Override protected void onAttachedToWindow()')]
 tables = (android/'TableTranscript.java').read_text(encoding='utf-8')
 table_methods = tables[tables.index(' boolean active()'):tables.index(' TextView text(')]
 table_row = tables[tables.index(' final class Row {'):tables.index(' // Only nearby tables')]

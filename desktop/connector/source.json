@@ -31,7 +31,7 @@
                   },
                   {
                       "path":  "desktop/connector/CodexFeed.cs",
-                      "sha256":  "a0cbcf20eb3b056f61c6c0f3db55127210478ffe21870d924e3c4250dac109ed",
+                      "sha256":  "3b6a78cf91c9eba15b5e81bcaff397f6d70e51e66d475d0c3326669ea491feb7",
                       "upstreamSha256": "07f431d80c8d4f9a39b54234b16021cd6e7028273907d15b1a48cc6d29516d86",
                       "source":  "host/CodexFeed.cs",
                       "sourceCommit":  "3bb571435c3ec386b7c00ad0124450397f8c90c3",
@@ -90,7 +90,7 @@
                   {
                       "source":  "host/LocalImageTarget.cs",
                       "path":  "desktop/connector/LocalImageTarget.cs",
-                      "sha256":  "6794dc805f9beac822ec8116449189619ad986585d18a4ed5e1f52e7f18c5c43",
+                      "sha256":  "1c7839f4c5760eb4852f6aac4ffdefb9ac7d8c4925f555cb6eae61e78550ef04",
                       "upstreamSha256": "f3515fc7a37d34557ce63cc62e69e9db41ad1024d5cf2812773c57e7b26b56c5",
                       "desktopPatch": "Prepare the same attachment transaction through temporary read failures and verify ownership before delivery."
                   },
@@ -131,7 +131,7 @@
                   {
                       "source": "host/LocalDaemonFeed.cs",
                       "path": "desktop/connector/LocalDaemonFeed.cs",
-                      "sha256": "0b8f443d2bfa388f31142ed9af6c88920bd7df8adc78ab8f613b8cb5f007db10",
+                      "sha256": "0c79aa2bb25eeeee3686f8f9be3405d0c06983c67ee3014668817a2397f15434",
                       "sourceCommit": "e5fafd32437002ffad448fc8fb660da244256f20"
                   },
                   {
@@ -154,13 +154,15 @@
                   }
               ],
     "sharedFiles": {
+        "host/FocusedOriginal.cs": "b72d666951b980ac2e7086286f41ddff1be9fb021e62bdc4ea8a7d2b3938651e",
+        "host/RecordOwnership.cs": "e0b48fac632ad360baa176c6a41f62d307dce0599115de22d629e0e616cf7190",
         "host/app.manifest": "cf17dbec1e8b82519a1204b079ce5b6889bb1341081a2aa5164d80694beea938",
         "host/NativeMessageTarget.cs": "fc56e99fd316000e3ba266f4cdde7ac30e70e5c14e0e51e322af9119a5a8a844",
         "host/ConsoleTitles.cs": "be2a827800d79167a7a35ff894429396e7c0b66aceb5592561246d6f0d1e9495",
         "host/TerminalTabLocator.cs": "db05f8497c90244eb3d1692d3ed0b5f90d41d52418359af237a7cfa7284b9e4f",
         "host/LocalBindingStore.cs": "904d30f3747a2ca1c686408d3cc3473dfd62132a16964d931600fa747dcc6283",
-        "host/FileUploads.cs": "01f467daae17e71748e08b6466fa9144950c57cab82a745e074d5fc144ef5646",
-        "host/ImageUploads.cs": "2b8c7d99c5a8b0a8457db6e95b955033f3844d6effaf9f9feb4342433dc272b2",
+        "host/FileUploads.cs": "1ca3528d99b61eba3eca74c3d196badc2cc805ad1b4b0b2f00b6b435d266c4eb",
+        "host/ImageUploads.cs": "0896e2d3ac511a06359ae9341b7601383501be7120ff0ad801330751d5e8a836",
         "host/DisplayText.cs": "6b17038bcae61a69bd635946603da70bce065f41f725fdc26c2bfaaa4cf0e45f",
         "host/Protocol.cs": "b0665ed0999c9bb05b20956823eafff6aa6bd16fce2c42889fa612e1a0bfa5c3",
         "host/ExactTurnDisplay.cs": "2f9ef31cbc83f2475d3c42dec2cc17efba9f4a96bded918236647c8eb4c6b9ca",

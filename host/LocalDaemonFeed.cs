@@ -76,6 +76,11 @@ internal static partial class LocalDaemonFeed {
   }
   var match=ScreenConversation.Recognizes(frame)?Match(frame,snapshot.candidates):null;
   if(match==null&&NativeFieldPrompt.Parse(frame.text)!=null)match=Match(frame,snapshot.candidates);
+  if(match==null&&linkedBefore==null&&IndexedTurn(frame,snapshot.candidates) is {} indexed){
+   var candidate=snapshot.candidates.Single(c=>c.conversation.id==indexed.id);
+   var fresh=ReloadVerified(candidate,snapshot.daemon);
+   if(fresh!=null&&ReferenceEquals(fresh.conversation,indexed)&&Identity(frame)==identity)match=indexed;
+  }
   lock(gate){
    if(match!=null){bindings[identity]=match.id;Saved.Remember(identity,snapshot.daemon,match);return match;}
    var linked=bindings.TryGetValue(identity,out var thread)?snapshot.candidates.Where(c=>c.conversation.id==thread).ToArray():Array.Empty<Candidate>();
@@ -311,15 +316,18 @@ internal static partial class LocalDaemonFeed {
    var daemon=Daemon();if(daemon==null){Diagnostic="daemon-unavailable";return;}
    var locks=CodexPaths.Locks.Read();var rollouts=CodexPaths.Rollouts.Read();
    var files=locks.Paths.Where(p=>Guid.TryParse(Path.GetFileNameWithoutExtension(p),out _)).ToArray();
-   var writer=new HashSet<int>{daemon.Value.pid};
+   int writer=daemon.Value.pid;
    Diagnostic="checking-writer-locks";
-   var writerLocks=CodexFeed.ProbeOwners(files,writer);
+   var writerLocks=RecordOwnership.Owned(files,writer);
    var ids=writerLocks.Paths.Select(p=>Path.GetFileNameWithoutExtension(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
    // Inspect live writer locks, then verify ownership of the actual rollout too.
-   var paths=new List<string>();bool missing=false;
-   foreach(string id in ids)if(rollouts.ByThread.TryGetValue(Guid.Parse(id),out var indexed))paths.AddRange(indexed);else missing=true;
-   if(missing)CodexPaths.Rollouts.ReconcileHint();
-   var owners=CodexFeed.ProbeOwners(paths.ToArray(),writer);
+   var paths=PublishedPaths(rollouts,ids,out var waiting);
+   if(waiting.Count>0)CodexPaths.Rollouts.ReconcileHint();
+   // A disappearing original is different from a new lock with no record.
+   // Never promote absence of a previously observed file to a complete scan.
+   bool missing=waiting.Any(id=>CodexPaths.Rollouts.ChangedSince(id)>0||
+    records.Keys.Any(path=>CodexPathIndex.Thread(path)==id));
+   var owners=RecordOwnership.Owned(paths,writer);
    var live=owners.Paths;
    Diagnostic="reading-owned-records";
    var candidates=ReadOwnedRecords(live,ids,path=>records.GetOrAdd(path,_=>new()).Read(path),out int unavailable);
@@ -337,6 +345,18 @@ internal static partial class LocalDaemonFeed {
  }
  static bool SameCandidates(Candidate[] before,Candidate[] after)=>before.Length==after.Length&&before.Zip(after).All(p=>
   string.Equals(p.First.path,p.Second.path,StringComparison.OrdinalIgnoreCase)&&ReferenceEquals(p.First.conversation,p.Second.conversation));
+ // A daemon reserves a writer lock before the first user turn. Several
+ // unused consoles can retain these locks indefinitely. Only actual rollouts
+ // compete for a binding. A lock by itself can never identify a conversation.
+ internal static string[] PublishedPaths(CodexPathIndex.Snapshot snapshot,IEnumerable<string> ids,out HashSet<Guid> waiting){
+  var selected=new List<string>();waiting=new();
+  foreach(string id in ids){
+   var key=Guid.Parse(id);
+   if(snapshot.ByThread.TryGetValue(key,out var paths))selected.AddRange(paths);
+   else waiting.Add(key);
+  }
+  return selected.ToArray();
+ }
  internal static Candidate[] ReadOwnedRecords(IEnumerable<string> paths,HashSet<string> verifiedIds,Func<string,Conversation?> read,out int unavailable){
   var candidates=new List<Candidate>();
   unavailable=0;

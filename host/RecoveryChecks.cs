@@ -108,6 +108,65 @@ internal static class RecoveryChecks {
    var owned=LocalDaemonFeed.ReadOwnedRecords([Rollout(openedId),Rollout(brokenId),healthy],[openedId,brokenId,healthyId],
      p=>p==Rollout(openedId)?throw new IOException("synthetic file rotation between metadata and record read"):new VerifiedRecordReader().Read(p),out int unavailable);
     check(owned.Length==1&&unavailable==2&&owned[0].path==healthy&&owned[0].conversation.messages.Length==2,"Rotating and malformed rollouts keep verified originals but make the catalog incomplete");
+   var focused=new ConsoleFrame("fixture | shell","› "+later+"\n• Confirmed.\n› Ask Codex to do anything\n  GPT-test high · ~ · fixture · 100K window",120,4,2,2,[]);
+   var chat=owned[0].conversation;
+   check(!LocalDaemonFeed.FocusEvidence(focused with{text=focused.text+"\n  Side from main thread"},chat,"fixture"),
+    "A side thread cannot display the parent's focused original even with its footer and last question");
+   check(LocalDaemonFeed.FocusEvidence(focused,chat,"fixture")&&
+    !LocalDaemonFeed.FocusEvidence(focused with{complete=false},chat,"fixture")&&
+    !LocalDaemonFeed.FocusEvidence(focused with{text=focused.text.Replace(later,"Unrelated question")},chat,"fixture")&&
+    !LocalDaemonFeed.FocusEvidence(focused,chat,"other")&&
+    !LocalDaemonFeed.FocusEvidence(focused with{cursorY=0},chat,"fixture"),
+    "Focused display requires complete native footer and exact submitted last question, never a draft or conflicting original");
+   var shortUser=new ConversationMessage("user","","ㅇㅇ",1);
+   string conclusion=string.Concat(Enumerable.Repeat("한글 본문과 숫자 941을 포함하는 긴 최종 답변입니다. ",8));
+   var finished=chat with{messages=[shortUser,new("assistant","final",conclusion,2)]};
+   var same=new LocalDaemonFeed.Candidate("first",finished);
+   var collision=new LocalDaemonFeed.Candidate("other",finished with{id=openedId});
+   var titles=new Dictionary<string,string>{{healthyId,"fixture"},{openedId,"other"}};
+   foreach(string suffix in new[]{"","  ↳ Recap: a status summary\n          across multiple rows\n"}){
+    string top="› ㅇㅇ\n    + 61 lines (ctrl+t to expand)\n• Ran fixture\n  └ output\n• "+conclusion+"\n  Worked for 21s\n"+suffix;
+    var pinned=focused with{text=top+"› Ask Codex to do anything\n  GPT-test high · ~ · fixture · 100K window",cursorY=top.Count(c=>c=='\n')};
+    check(LocalDaemonFeed.IndexedTurn(pinned,[same],titles)==finished&&
+     LocalDaemonFeed.IndexedTurn(pinned,[same,collision],titles)==null&&
+     LocalDaemonFeed.IndexedTurn(pinned,[same],new Dictionary<string,string>{{healthyId,"fixture"},{openedId,"fixture"}})==null&&
+     LocalDaemonFeed.IndexedTurn(pinned with{text=pinned.text.Replace("Worked for 21s","Working")},[same],titles)==null&&
+     LocalDaemonFeed.IndexedTurn(pinned with{text=pinned.text.Replace("941","944")},[same],titles)==null&&
+     LocalDaemonFeed.IndexedTurn(pinned with{text=pinned.text.Replace("ㅇㅇ","아님")},[same],titles)==null&&
+     LocalDaemonFeed.IndexedTurn(pinned with{text=pinned.text.Replace("Worked for 21s","Worked for 21s\n› Other"),cursorY=pinned.cursorY+1},[same],titles)==null,
+     "Folded tool output after a short pinned user turn requires unique title, exact user and completed answer. Recap="+(suffix.Length>0));
+   }
+   var working=focused with{text="› "+later+"\n    + 3 lines (ctrl+t to expand)\n◦ Working (4s • esc to interrupt)\n› Ask Codex to do anything\n  GPT-test high · ~ · fixture · 100K window",cursorY=3};
+   check(LocalDaemonFeed.IndexedTurn(working,owned,titles)==chat&&
+    LocalDaemonFeed.IndexedTurn(working,[owned[0],new("duplicate",chat with{id=openedId})],titles)==null,
+    "Busy pinned questions must be distinctive, complete and unambiguous");
+   var controls=new HashSet<string>(StringComparer.OrdinalIgnoreCase){healthyId};
+   var grouped=new Dictionary<Guid,string[]>{{Guid.Parse(healthyId),[healthy]}};
+   for(int i=0;i<45;i++){
+    var paths=LocalDaemonFeed.PublishedPaths(new([healthy],grouped,true),controls,out var waiting);
+    check(paths.SequenceEqual([healthy])&&waiting.Count==i,"Cold discovery keeps one published thread with "+i+" unrelated unused writer locks");
+    controls.Add(Guid.NewGuid().ToString("D"));
+   }
+   grouped[Guid.Parse(openedId)]=[Rollout(openedId)];
+   controls.Add(openedId);
+   check(LocalDaemonFeed.PublishedPaths(new([healthy,Rollout(openedId)],grouped,true),controls,out var remaining).Length==2&&remaining.Count==45,
+    "First turn on a previously blank console joins the next catalog");
+   var owners=RecordOwnership.Owned(["known","fallback","closed","failed"],-7,
+    p=>p=="known"?[-7]:p=="closed"?[]:null,p=>p=="fallback"?[-7]:null);
+   check(!owners.Complete&&owners.Paths.SequenceEqual(["known","fallback"]),"Uncertain file ownership stays incomplete and never grants a match");
+   foreach(int scenario in new[]{0,1,2}){
+    string store=Path.Combine(root,"uploads"+scenario);
+    using var images=new ImageUploads(store);using var files=new FileUploads(store);
+    string image=Guid.NewGuid().ToString("D"),file=Guid.NewGuid().ToString("D"),sha256=new('0',64);
+    images.Process(JsonSerializer.SerializeToElement(new{op="imageBegin",image,size=8,sha256}));
+    files.Process(JsonSerializer.SerializeToElement(new{op="fileBegin",file,name="test.txt",size=8,sha256}));
+    var batchUpload=JsonSerializer.SerializeToElement(new{images=new[]{image},files=new[]{file}});
+    images.Retain(batchUpload);files.Retain(batchUpload);
+    if(scenario==2){images.Retain(batchUpload);files.Retain(batchUpload);}
+    images.Complete(batchUpload,scenario!=1);files.Complete(batchUpload,scenario!=1);
+    check(Directory.GetFiles(store,"*",SearchOption.AllDirectories).Length==(scenario==0?0:2),
+     "Discard only provably unused local staging copies, preserve accepted or uncertain writes "+scenario);
+   }
    string screen="› "+later+"\n• Confirmed.\n› Ask Codex to do anything\n? for shortcuts";
    var frame=new ConsoleFrame("fixture",screen,100,4,2,2,[]);
    check(LocalDaemonFeed.Match(frame,owned)?.id==healthyId&&LocalDaemonFeed.UserForms(malformed).SequenceEqual([LocalDaemonFeed.Normal(malformed)]),

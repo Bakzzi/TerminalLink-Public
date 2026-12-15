@@ -10,7 +10,10 @@ parser.add_argument("--writer", type=Path, required=True)
 parser.add_argument("--desktop", action="store_true")
 parser.add_argument("--commands", action="store_true", help="Verify native menu transitions and actual provider settings")
 parser.add_argument("--requests", action="store_true", help="Actual async requests. Requires the test-hook connector and Release request-records fixture")
+parser.add_argument("--photos", action="store_true", help="Verify actual image parts with the connector test build")
 args = parser.parse_args()
+if args.photos and (args.requests or args.commands or args.desktop):
+    parser.error("--photos uses an isolated test-hook connector")
 if args.requests and (args.desktop or args.commands):
     parser.error("--requests uses only the common connector worker")
 binary, writer = (p.resolve(strict=True) for p in (args.codex, args.writer))
@@ -34,7 +37,8 @@ questions = [
     dict(title="Which color?", options=["Red", "Blue"]),
     dict(title="Write a numbered response."),
 ]
-if args.requests:
+if args.requests or args.photos:
+    env["TERMINALLINK_TEST_BINDING_STORE"] = str(home / "links")
     env["TERMINALLINK_TEST_REQUEST_HOME"] = str(home)
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -52,7 +56,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if not (not body.get("tools") and len(payload) == 1 and
                 payload[0].startswith("Generate a concise, single-line task title")):
             settings.put((body["model"], (body.get("reasoning") or {}).get("effort")))
-            calls.put(payload)
+            if args.photos:
+                calls.put((payload, sum(c.get("type") == "input_image" for c in messages[-1]["content"])))
+            else:
+                calls.put(payload)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -100,7 +107,7 @@ plugins = false
 remote_plugin = false
 plugin_sharing = false
 """, encoding="utf-8")
-if args.commands or args.requests:
+if args.commands or args.requests or args.photos:
     # No real model cache, credentials or network provider. Reproduce the
     # installed CLI's menu, including the second page of reasoning options.
     models = []
@@ -115,7 +122,7 @@ if args.commands or args.requests:
             base_instructions="Synthetic loopback replies", supports_reasoning_summaries=True,
             default_reasoning_summary="auto", support_verbosity=False,
             truncation_policy=dict(mode="tokens", limit=10000), supports_parallel_tool_calls=False,
-            experimental_supported_tools=["request_user_input_async"] if args.requests else [], input_modalities=["text"]))
+            experimental_supported_tools=["request_user_input_async"] if args.requests else [], input_modalities=["text", "image"] if args.photos else ["text"]))
     catalog = home / "models.json"
     catalog.write_text(json.dumps(dict(models=models)), encoding="utf-8")
     config = home / "config.toml"
@@ -142,7 +149,7 @@ try:
         raise C.WinError()
     started = times[0].value + 504911232000000000
     agent = subprocess.Popen([str(writer), "--console-agent", str(tui.pi.pid), str(started)] +
-                             ([] if args.desktop else ["Full" if args.commands or args.requests else "None"]), cwd=work, env=env,
+                             ([] if args.desktop else ["Full" if args.commands or args.requests or args.photos else "None"]), cwd=work, env=env,
                              creationflags=subprocess.CREATE_NO_WINDOW,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     receipts = queue.Queue()
@@ -157,6 +164,35 @@ try:
             if "notificationResult" in data or "error" in data:
                 receipts.put(data)
     threading.Thread(target=observe, daemon=True).start()
+    if args.photos:
+        import base64
+        tui.write(b"prepare fixture")
+        time.sleep(.35)
+        tui.write(b"\r")
+        assert calls.get(timeout=10) == (["prepare fixture"], 0)
+        time.sleep(1)
+        records = list((home / "sessions").rglob("rollout-*.jsonl"))
+        assert len(records) == 1
+        thread = records[0].stem[-36:]
+        paths = []
+        for _ in range(4):
+            path = home / (uuid.uuid4().hex + ".png")
+            path.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            paths.append(str(path))
+        for number, count in enumerate((1, 4, 3, 1)):
+            caption = f"이미지 확인 {number}"
+            req = str(uuid.uuid4())
+            message = dict(op="imageInput", request=req, paths=paths[:count], text=caption, thread=thread)
+            agent.stdin.write((json.dumps(message) + "\n").encode())
+            agent.stdin.flush()
+            reply = receipts.get(timeout=42)
+            assert reply.get("ok") and reply.get("notificationResult") == req, reply
+            parts, actual = calls.get(timeout=10)
+            assert actual == count and parts[-1].endswith(caption), (count, actual, parts[-1][-30:])
+            time.sleep(.65)
+            assert calls.empty() and receipts.empty(), "duplicate dispatch"
+            print("PASS one dispatch", number, "images", count, "caption accepted", flush=True)
+        raise SystemExit(0)
     if args.requests:
         cursor_reader = Path(__file__).resolve().parents[2] / "tests/request-records/bin/Release/net10.0/Fixture.exe"
         tui.write(b"test request")
@@ -220,7 +256,7 @@ try:
                 if len(frames) > after and fragment in frames[-1]:
                     return
                 time.sleep(.05)
-            raise AssertionError("missing CLI view: " + fragment)
+            raise AssertionError(("missing CLI view", fragment, len(frames)-after, frames[-1][-800:] if frames else "no frame"))
 
         def control(text, marker=None):
             before = len(frames)

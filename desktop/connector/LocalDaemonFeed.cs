@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace TerminalLink;
 
 // Display-only daemon adapter. Original direct-console checks still guard writes.
-internal static class LocalDaemonFeed {
+internal static partial class LocalDaemonFeed {
  internal sealed record Candidate(string path,Conversation conversation);
  internal sealed record Catalog(string daemon,Candidate[] candidates,bool available);
  internal sealed class Record {
@@ -75,6 +75,11 @@ internal static class LocalDaemonFeed {
   var match=ScreenConversation.Recognizes(frame)?Match(frame,snapshot.candidates):null;
 #if DESKTOP
   if(match==null&&NativeFieldPrompt.Parse(frame.text)!=null)match=Match(frame,snapshot.candidates);
+  if(match==null&&linkedBefore==null&&IndexedTurn(frame,snapshot.candidates) is {} indexed){
+   var candidate=snapshot.candidates.Single(c=>c.conversation.id==indexed.id);
+   var fresh=ReloadVerified(candidate,snapshot.daemon);
+   if(fresh!=null&&ReferenceEquals(fresh.conversation,indexed)&&Identity(frame)==identity)match=indexed;
+  }
   if(match==null&&linkedBefore==null&&Anchors(frame).Length==0&&
    ActiveViewportEvidence.Find(frame,identity,snapshot.candidates,Path.Combine(home,"session_index.jsonl")) is {} identified)
    match=ReloadVerified(identified,snapshot.daemon)?.conversation;
@@ -462,15 +467,19 @@ internal static class LocalDaemonFeed {
   try{
    var daemon=Daemon();if(daemon==null)return;
    string root=Path.Combine(home,"sessions"),locks=Path.Combine(home,"thread-writer-locks");if(!Directory.Exists(root)||!Directory.Exists(locks))return;
-   var ids=Directory.EnumerateFiles(locks,"*.lock").Where(p=>Guid.TryParse(Path.GetFileNameWithoutExtension(p),out _)&&CodexFeed.Owners(p).Contains(daemon.Value.pid)).Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
+   var active=RecordOwnership.Owned(Directory.EnumerateFiles(locks,"*.lock").Where(p=>Guid.TryParse(Path.GetFileNameWithoutExtension(p),out _)),daemon.Value.pid);
+   var ids=active.Paths.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
    // Inspect live writer locks, then verify ownership of the actual rollout too.
    var paths=Directory.EnumerateFiles(root,"rollout-*.jsonl",SearchOption.AllDirectories).Where(p=>Path.GetFileNameWithoutExtension(p) is string n&&n.Length>=36&&ids.Contains(n[^36..])).ToArray();
    var live=new HashSet<string>(StringComparer.OrdinalIgnoreCase);var candidates=new List<Candidate>();
 #if DESKTOP
-   int unavailable=0;
+   int unavailable=active.Complete?0:1;
 #endif
-   foreach(string path in paths){
-    if(!CodexFeed.Owners(path).Contains(daemon.Value.pid))continue;
+   var owned=RecordOwnership.Owned(paths,daemon.Value.pid);
+#if DESKTOP
+   if(!owned.Complete)unavailable++;
+#endif
+   foreach(string path in owned.Paths){
 #if DESKTOP
     if(OperatingSystem.IsWindows()){
      live.Add(path);

@@ -41,7 +41,8 @@ internal sealed class LocalImageTarget {
  }
 
  internal static LocalImageTarget Attachment(Func<ConsoleFrame> read,string thread){
-  var direct=new CodexFeed();bool cli=false,indexed=false;
+  var direct=new CodexFeed();bool cli=false,indexed=false,tried=false;
+  LocalDaemonFeed.Focused? focused=null;
   string daemon="",path="";
   string Identity(ConsoleFrame frame){
    var parts=frame.session.Split(':');
@@ -55,11 +56,17 @@ internal sealed class LocalImageTarget {
   Conversation? Lookup(ConsoleFrame frame){
    var value=direct.Read(frame.peers,thread);
    cli=value!=null;
-   return value??LocalDaemonFeed.Read(frame);
+   if(value!=null)return value;
+   if(!tried){
+    tried=true;
+    if(IndexedThread(frame.title)==thread)focused=LocalDaemonFeed.Focus(frame,thread);
+   }
+   return focused?.Original.conversation??LocalDaemonFeed.Read(frame);
   }
   bool OwnsDirect(ConsoleFrame frame)=>NotificationInput.CodexPeers(frame) is [var pid]&&direct.OwnsAttachment(pid,thread);
   bool Prove(ConsoleFrame frame,string id){
    if(cli)return OwnsDirect(frame);
+   if(focused!=null)return IndexedThread(frame.title)==thread&&LocalDaemonFeed.StillFocused(focused,frame);
    if(!LocalDaemonFeed.CatalogReady||LocalDaemonFeed.AttachmentCatalog(id) is not {} catalog)return false;
    var target=catalog.candidates.Single(c=>c.conversation.id==id);
    if(!Evidence(frame,catalog,id,()=>LocalDaemonFeed.AttachmentLink(Identity(frame),catalog.daemon,target.conversation),
@@ -68,6 +75,7 @@ internal sealed class LocalImageTarget {
   }
   bool Validate(ConsoleFrame frame,bool writing){
    if(cli)return !writing||OwnsDirect(frame);
+   if(focused!=null)return !writing||IndexedThread(frame.title)==thread&&LocalDaemonFeed.StillFocused(focused,frame);
    if(!Accepts(LocalDaemonFeed.Read(frame),thread))return false;
    if(!writing)return true;
    var catalog=LocalDaemonFeed.AttachmentCatalog(thread);
@@ -99,6 +107,9 @@ internal sealed class LocalImageTarget {
   var targets=catalog.candidates.Where(c=>c.conversation.id==thread).Take(2).ToArray();
   if(targets.Length!=1||!Accepts(targets[0].conversation,thread)||!LocalDaemonFeed.Compatible(frame,targets[0].conversation))return false;
   if(LocalDaemonFeed.Match(frame,catalog.candidates) is {} match)return match.id==thread;
+  if(linked()&&indexedThread()==thread&&LocalDaemonFeed.IndexedTurn(frame,catalog.candidates)?.id==thread){
+   indexed=true;return true;
+  }
   var questions=LocalDaemonFeed.AttachmentQuestions(frame);
   if(questions.any)return questions.exact&&catalog.candidates.Count(c=>LocalDaemonFeed.Compatible(frame,c.conversation))==1;
   // No transcript anchor: require a verified link for this exact console and

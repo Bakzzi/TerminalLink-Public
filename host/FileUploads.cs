@@ -7,7 +7,7 @@ internal sealed class FileUploads : IDisposable {
  internal const int MaxBytes=32*1024*1024,MaxFiles=4;
  internal record Attachment(string path,string name);
  sealed class Upload : IDisposable {
-  internal readonly string Path,Name,Hash;internal readonly long Size;internal readonly FileStream File;internal bool Ready,Sent;
+  internal readonly string Path,Name,Hash;internal readonly long Size;internal readonly FileStream File;internal bool Ready,Sent,PreviouslySent;
   internal Upload(string path,string name,long size,string hash){Path=path;Name=name;Size=size;Hash=hash;File=new(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read);}
   public void Dispose(){File.Dispose();if(!Sent)try{System.IO.File.Delete(Path);}catch{}}
  }
@@ -54,7 +54,7 @@ internal sealed class FileUploads : IDisposable {
   if(ids.Length<1||ids.Length>MaxFiles||ids.Distinct().Count()!=ids.Length)throw new IOException("파일은 한 번에 4개까지 보낼 수 있습니다.");
   return ids.Select(id=>items.TryGetValue(id,out var u)&&u.Ready?new Attachment(u.Path,u.Name):throw new IOException("파일 전송이 끝나지 않았습니다.")).ToArray();
  }
- internal void Retain(JsonElement m){if(m.TryGetProperty("files",out var list))foreach(var v in list.EnumerateArray())if(items.TryGetValue(v.GetString()??"",out var u))u.Sent=true;}
- internal void Complete(JsonElement m){if(m.TryGetProperty("files",out var list))foreach(var v in list.EnumerateArray())if(items.Remove(v.GetString()??"",out var u))u.Dispose();}
+ internal void Retain(JsonElement m){if(m.TryGetProperty("files",out var list))foreach(var v in list.EnumerateArray())if(items.TryGetValue(v.GetString()??"",out var u)){u.PreviouslySent=u.Sent;u.Sent=true;}}
+ internal void Complete(JsonElement m,bool neverWritten=false){if(m.TryGetProperty("files",out var list))foreach(var v in list.EnumerateArray())if(items.Remove(v.GetString()??"",out var u)){if(neverWritten)u.Sent=u.PreviouslySent;u.Dispose();}}
  public void Dispose(){foreach(var u in items.Values)u.Dispose();items.Clear();}
 }

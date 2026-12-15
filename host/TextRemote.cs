@@ -299,7 +299,10 @@ internal static class TextRemote {
        input=JsonSerializer.SerializeToElement(new{op="remoteImageInput",request,upload,text=message.Str("text"),thread=message.Str("thread")});
       }else input=JsonSerializer.SerializeToElement(new{op="imageInput",request,paths,files=documents,text=message.Str("text"),thread=message.Str("thread")});
       var result=await selected.Notification(input,life.Token,TimeSpan.FromSeconds(remote?45:LocalImageTarget.DeliverySeconds));
-      if(paths.Length>0)images.Complete(message);if(documents.Length>0)files.Complete(message);
+      // Release only this attempt's staged copies on an explicit pre-input rejection.
+      // Missing replies, partial writes and remote transfers remain protected.
+      bool unused=!remote&&!result.Bool("ok")&&result.Bool("neverWritten");
+      if(paths.Length>0)images.Complete(message,unused);if(documents.Length>0)files.Complete(message,unused);
       if(!result.Bool("ok"))throw new IOException(result.Str("message"));
       resultMessage=result.Str("message");
      }else data=op.StartsWith("file",StringComparison.Ordinal)?files.Process(message):images.Process(message);

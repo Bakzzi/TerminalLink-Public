@@ -9,7 +9,7 @@ import org.json.*;
 // decisions. Only Android widgets, drawing, and transport are stand-ins.
 class ReadingView extends View {
  final MainActivity activity=new MainActivity();
- final TextView body=new TextView(),readNoticeText=new TextView(),readNotice=new TextView(),conversationButton=new TextView(),terminalButton=new TextView(),latestButton=new TextView();
+ final TextView retryButton=new TextView(),body=new TextView(),readNoticeText=new TextView(),readNotice=new TextView(),conversationButton=new TextView(),terminalButton=new TextView(),latestButton=new TextView();
  final Widget scroll=new Widget(),content=new Widget(),requests=new Widget();
  final TableTranscript tables=new TableTranscript(this);
  int sourceColumns,sourceRows;
@@ -32,7 +32,12 @@ class ReadingView extends View {
 class MainActivity {
  LinearLayout actions=new LinearLayout(this);
  String selectedId="tab-a",draft="keep my draft";
- boolean resumed=true,windowFocus=true;
+ boolean resumed=true,windowFocus=true,ready=true;
+ int retries;String composer="";
+ static JSONObject obj(Object... fields){return new JSONObject();}
+ void setComposerStatus(String status){composer=status;}
+ void send(JSONObject message){retries++;}
+ void connect(){}
  Link link=new Link();
  void updateInputTools(boolean conversation){}
  void updateWeekly(JSONObject conversation){}
@@ -188,6 +193,17 @@ public class ReadingJvm {
  }
 
  static void readRecovery(){
+  ReadingView cold=new ReadingView();
+  JSONObject miss=obj("source","unavailable","readState","failed","readError","lookup failed");
+  cold.update(frame("tab-a",miss));cold.retryConversation();cold.retryConversation();
+  check(cold.activity.retries==1&&cold.activity.composer.isEmpty()&&cold.retryButton.visibility==View.GONE&&!cold.readNoticeText.text.contains("lookup failed"),
+   "One refresh replaces the old error and never leaves a retry message in the composer");
+  cold.update(frame("tab-a",miss));cold.advance(20000);
+  check(cold.retryButton.visibility==View.VISIBLE&&cold.readNoticeText.text.contains("lookup failed"),"An unanswered retry restores an actionable notice");
+  cold.retryConversation();cold.update(frame("tab-a",chat("thread-a","Recovered")));cold.advance(20000);
+  check(cold.readNotice.visibility==View.GONE&&cold.activity.composer.isEmpty(),"Recovery retires the retry notice and timeout");
+  cold.update(frame("tab-a",miss));cold.advance(20000);cold.retryConversation();cold.update(frame("tab-b",miss));
+  check(cold.retryButton.visibility==View.VISIBLE,"A retry cannot suppress another tab's controls");
   for(String answer:new String[]{"Original answer","| column | value |\n| --- | --- |\n| x | y |"}){
    ReadingView v=new ReadingView();JSONObject ready=chat("thread-a",answer);v.update(frame("tab-a",ready));v.draw();
    String original=v.tables.summary();int created=v.tables.created,bound=v.tables.bound,scrolls=v.scroll.scrolls;JSONArray rows=v.messages;

@@ -8,7 +8,7 @@ internal sealed class ImageUploads : IDisposable {
  internal const int MaxBytes=8*1024*1024,MaxImages=4;
  sealed class Upload : IDisposable {
   internal readonly string Path;internal readonly FileStream File;internal readonly int Size;internal readonly string Hash;
-  internal bool Ready,Sent;
+  internal bool Ready,Sent,PreviouslySent;
   internal Upload(string path,int size,string hash){Path=path;Size=size;Hash=hash;File=new(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read);}
   public void Dispose(){File.Dispose();if(!Sent)try{System.IO.File.Delete(Path);}catch{}}
  }
@@ -60,7 +60,7 @@ internal sealed class ImageUploads : IDisposable {
   if(ids.Length<1||ids.Length>MaxImages||ids.Distinct().Count()!=ids.Length)throw new IOException("사진은 한 번에 4장까지 보낼 수 있습니다.");
   return ids.Select(id=>items.TryGetValue(id,out var u)&&u.Ready?u.Path:throw new IOException("사진 전송이 끝나지 않았습니다.")).ToArray();
  }
- internal void Retain(JsonElement m){foreach(var v in m.GetProperty("images").EnumerateArray())if(items.TryGetValue(v.GetString()??"",out var u))u.Sent=true;}
- internal void Complete(JsonElement m){foreach(var v in m.GetProperty("images").EnumerateArray())if(items.Remove(v.GetString()??"",out var u))u.Dispose();}
+ internal void Retain(JsonElement m){foreach(var v in m.GetProperty("images").EnumerateArray())if(items.TryGetValue(v.GetString()??"",out var u)){u.PreviouslySent=u.Sent;u.Sent=true;}}
+ internal void Complete(JsonElement m,bool neverWritten=false){foreach(var v in m.GetProperty("images").EnumerateArray())if(items.Remove(v.GetString()??"",out var u)){if(neverWritten)u.Sent=u.PreviouslySent;u.Dispose();}}
  public void Dispose(){foreach(var i in items.Values)i.Dispose();items.Clear();}
 }
