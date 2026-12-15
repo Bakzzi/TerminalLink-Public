@@ -21,6 +21,9 @@ internal sealed class MainForm : ConnectorForm {
  string windowSignature="";
  bool updateRestored=true;
  readonly Button start=Button("연결 대기 시작");
+#if TERMINALLINK_BETA
+ readonly LanControl firewall;
+#endif
  internal MainForm(string[]? launchArgs=null,bool preview=false){
   bool startOnLogon=ConnectorBuild.Production&&launchArgs?.Contains("--start-on-logon")==true;
   Text=ConnectorBuild.Title+" · 연결 프로그램";Width=880;Height=810;MinimumSize=new Size(760,740);
@@ -45,6 +48,10 @@ internal sealed class MainForm : ConnectorForm {
   var portLabel=ConnectorTheme.Label("TCP 포트");portLabel.Padding=new Padding(4,8,12,0);addressRow.Controls.Add(portLabel);addressRow.Controls.Add(ConnectorTheme.Field(port));connection.Controls.Add(addressRow,0,1);
   var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0)};start.BackColor=ConnectorTheme.Primary;actions.Controls.Add(start);
   var pairing=Button("휴대폰 등록 · QR");var revoke=Button("등록 해제");revoke.ForeColor=ConnectorTheme.Muted;actions.Controls.Add(pairing);actions.Controls.Add(revoke);connection.Controls.Add(actions,0,2);
+#if TERMINALLINK_BETA
+  firewall=new(this,Log,()=>server==null?null:LanScope.Find(endpoint.Text.Trim(),server.Port));
+  actions.Controls.Add(firewall.Button);
+#endif
   connection.Controls.Add(state,0,3);connection.Controls.Add(peer,0,4);root.Controls.Add(connection,0,2);
   var logCard=ConnectorTheme.Card();logCard.Margin=new Padding(0);logCard.RowCount=2;logCard.RowStyles.Add(new(SizeType.Absolute,30));logCard.RowStyles.Add(new(SizeType.Percent,100));logCard.Controls.Add(ConnectorTheme.Label("연결 기록",11),0,0);logCard.Controls.Add(logs,0,1);root.Controls.Add(logCard,0,3);Body.Controls.Add(root);
   if(preview){
@@ -77,7 +84,13 @@ internal sealed class MainForm : ConnectorForm {
   };
   windows.ItemCheck+=(_,e)=>{if(updatingWindows)return;shares.Check((TerminalWindow)windows.Items[e.Index],e.NewValue==CheckState.Checked);BeginInvoke((Action)UpdateAllowed);};
   start.Click+=(_,_)=>{
-   if(server!=null){screenView.Checked=false;server.Dispose();server=null;start.Text="연결 대기 시작";state.Text="연결 대기 중지됨";return;}
+   if(server!=null){
+#if TERMINALLINK_BETA
+    firewall.Stop();
+    endpoint.Enabled=port.Enabled=true;
+#endif
+    screenView.Checked=false;server.Dispose();server=null;start.Text="연결 대기 시작";state.Text="연결 대기 중지됨";return;
+   }
    UpdateAllowed();lock(sync){if(permitted.Count==0&&!shares.Automatic&&!ScreenView.Access.Allowed){ConnectorDialog.Notice(this,"공유할 터미널을 선택하거나 화면 보기를 허용하세요.");return;}}
    try{identity.SaveConnection(endpoint.Text.Trim(),(int)port.Value);StartListening();}
    catch(Exception ex){ConnectorDialog.Notice(this,ex.Message);}
@@ -98,7 +111,11 @@ internal sealed class MainForm : ConnectorForm {
   };
   SystemEvents.SessionSwitch+=SessionChanged;
   SystemEvents.PowerModeChanged+=PowerChanged;
-  FormClosing+=(_,_)=>{SystemEvents.SessionSwitch-=SessionChanged;SystemEvents.PowerModeChanged-=PowerChanged;ScreenView.Access.Revoke();discovery.Stop();discovery.Dispose();server?.Dispose();identity.Dispose();};
+  FormClosing+=(_,e)=>{
+#if TERMINALLINK_BETA
+   if(firewall.DeferClose(e.CloseReason)){e.Cancel=true;return;}
+#endif
+   SystemEvents.SessionSwitch-=SessionChanged;SystemEvents.PowerModeChanged-=PowerChanged;ScreenView.Access.Revoke();discovery.Stop();discovery.Dispose();server?.Dispose();identity.Dispose();};
   discovery.Tick+=async(_,_)=>{UpdateScreenStatus();RefreshWindows(false);await AutomaticUpdates.Check(UpdateIdle,SaveUpdateState,()=>{server?.PauseForUpdate();Close();},Log);};discovery.Start();
   RefreshWindows();UpdatePeer();
   string? restored=AutomaticUpdates.Resume();
@@ -151,10 +168,16 @@ internal sealed class MainForm : ConnectorForm {
  }
  void StartListening(){
   if(server!=null)return;
+#if TERMINALLINK_BETA
+  if(!firewall.EnsureClear())return;
+#endif
   var listener=new RemoteServer(identity,Allowed,Approve,Log);
   try{listener.Start((int)port.Value);}
   catch{listener.Dispose();throw;}
   server=listener;
+#if TERMINALLINK_BETA
+  endpoint.Enabled=port.Enabled=false;
+#endif
   start.Text="연결 대기 중지";state.Text="연결 대기 중 · 등록된 휴대폰만 접근";
  }
  sealed record UpdateState(string endpoint,int port,bool automatic,bool serving,WindowShareSelection.UpdateWindow[] windows);
@@ -197,7 +220,11 @@ internal sealed class MainForm : ConnectorForm {
   using var qr=new QRCodeGenerator();using var data=qr.CreateQrCode(code,QRCodeGenerator.ECCLevel.M);using var png=new PngByteQRCode(data);
   using var stream=new MemoryStream(png.GetGraphic(5));using var image=Image.FromStream(stream);var bitmap=new Bitmap(image);dialog.Disposed+=(_,_)=>bitmap.Dispose();
   panel.Controls.Add(ConnectorTheme.Label("휴대폰 등록",18));
+#if TERMINALLINK_BETA
+  panel.Controls.Add(ConnectorTheme.Label("같은 네트워크에서 5분 안에 스캔하세요.\n연결이 안 되면 이 창을 닫고 방화벽 설정을 확인하세요.",10,ConnectorTheme.Muted));
+#else
   panel.Controls.Add(ConnectorTheme.Label("앱에서 QR 등록을 선택하고 스캔하세요.\n외부 접속: 공유기 TCP "+tcpPort+" → 이 PC "+tcpPort,10,ConnectorTheme.Muted));
+#endif
   panel.Controls.Add(new PictureBox{Image=bitmap,SizeMode=PictureBoxSizeMode.Zoom,Width=420,Height=340,BackColor=Color.White,Margin=new Padding(0,8,0,16)});
   var field=new TextBox{Text=code,ReadOnly=true,Multiline=true,Width=396,Height=48};var fieldPanel=ConnectorTheme.Field(field);fieldPanel.Height=68;fieldPanel.Margin=new Padding(0,0,0,12);panel.Controls.Add(fieldPanel);
   var copy=Button("등록 코드 복사");copy.Click+=(_,_)=>Clipboard.SetText(code);panel.Controls.Add(copy);

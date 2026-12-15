@@ -171,8 +171,47 @@ internal static class Program {
   Check(await observer.Closed(),"revocation closes existing viewer before another snapshot");
  }
 
+#if TERMINALLINK_BETA
+ static void CheckBetaFirewall(){
+  const int port=49444;
+  var scope=LanScope.From(IPAddress.Parse("10.0.0.7"),port,24,"example")! with{NicName="Example LAN"};
+  Check(scope.Network=="10.0.0.0"&&scope.Mask=="255.255.255.0","only the chosen IPv4 subnet");
+  Check(LanScope.From(IPAddress.Parse("10.0.0.45"),port,27,"demo")?.Network=="10.0.0.32","non-octet subnet boundary");
+  Check(LanScope.From(IPAddress.Parse("10.0.0.45"),port,22,"demo")?.Network=="10.0.0.0","larger local network");
+  Check(new[]{"127.0.0.1","0.0.0.0","::1","192.0.2.8","172.32.1.1","169.254.2.3"}.All(ip=>LanScope.From(IPAddress.Parse(ip),port,24,"demo")==null),
+   "no wildcard, public, loopback or link-local grants");
+  Check(LanScope.From(IPAddress.Parse(scope.Address),port,7,"demo")==null&&LanScope.From(IPAddress.Parse(scope.Address),80,24,"demo")==null,
+   "overbroad prefix and reserved port rejected");
+  // Construct an unattached Windows COM object. Tests never add a real rule or request elevation.
+  var adapter=System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+    .First(n=>n.OperationalStatus==System.Net.NetworkInformation.OperationalStatus.Up&&n.NetworkInterfaceType!=System.Net.NetworkInformation.NetworkInterfaceType.Loopback);
+  // Windows validates the interface name even for an unattached rule.
+  scope=scope with{NicName=adapter.Name};
+  Check(!BetaFirewall.Present(),"fixture program has no inbound grant");
+  object rule=BetaFirewall.Draft(scope,4);
+  Check(BetaFirewall.Matches(rule,scope,4),"exact local address, adapter, program, inbound TCP, local subnet and profile");
+  Check(!BetaFirewall.Matches(rule,scope with{Port=49443},4)&&!BetaFirewall.Matches(rule,scope with{NicName="Other adapter"},4)
+    &&!BetaFirewall.Matches(rule,scope,2),"other port, adapter or network profile rejected");
+  Check(BetaFirewall.Serve([BetaFirewall.Command])==BetaFirewall.Invalid,"invalid helper arguments cannot request a grant");
+  int calls=0;
+  bool Clear(){calls++;return true;}
+  int Wait(){calls+=10;return BetaFirewall.Removed;}
+  int Run(Action start,Func<bool> verify,Func<bool> cleanup)=>BetaFirewall.WithRule(start,verify,Wait,cleanup);
+  Check(Run(()=>{},()=>true,Clear)==BetaFirewall.Removed&&calls==11,"acknowledged PC grant removed after stop");
+  calls=0;
+  Check(Run(()=>{},()=>false,Clear)==BetaFirewall.Denied&&calls==1,"failed readback revokes without entering active state");
+  calls=0;
+  Check(Run(()=>throw new OperationCanceledException(),()=>true,Clear)==BetaFirewall.Denied&&calls==1,"interrupted setup is cleaned up");
+  calls=0;
+  Check(Run(()=>{},()=>true,()=>++calls>=12)==BetaFirewall.Removed&&calls==12,"transient removal failure is retried");
+  Check(Run(()=>{},()=>true,()=>false)==BetaFirewall.RemoveFailed,"removal failure cannot be shown as a successful release");
+ }
+#endif
  static async Task Main(string[] args){
   if(!args.SequenceEqual(["--fleet-check"]))throw new InvalidOperationException("Use --fleet-check for isolated execution");
+#if TERMINALLINK_BETA
+  CheckBetaFirewall();
+#endif
   Projection();
   string directory=Path.Combine(AppContext.BaseDirectory,"fleet-"+Guid.NewGuid().ToString("N"));
   try{await Loopback(directory);}

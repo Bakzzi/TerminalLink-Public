@@ -1,6 +1,9 @@
 namespace TerminalLink;
 internal static class Program {
  [STAThread] static void Main(string[] args) {
+#if TERMINALLINK_BETA
+  if(args.Length>0&&args[0] is BetaFirewall.Command or BetaFirewall.RevokeCommand){Environment.ExitCode=BetaFirewall.Serve(args);return;}
+#endif
   if(AutomaticUpdates.Handle(args))return;
   if(args.Length==1&&args[0]=="--register-ssh-read"){try{RemoteCodexFeed.Register();}catch{Console.Error.WriteLine("SSH registration failed.");Environment.ExitCode=1;}return;}
   if(args.Length==3&&args[0]=="--publish-files"){SharedFiles.PublishCommand(args[1],args[2]);return;}

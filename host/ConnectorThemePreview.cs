@@ -9,6 +9,13 @@ internal static class ConnectorThemePreview {
   void Snapshot(ConnectorForm form,string name){form.PerformLayout();form.Refresh();Application.DoEvents();using var bitmap=new Bitmap(form.Width,form.Height);form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,form.Size));bitmap.Save(Path.Combine(directory,name+".png"));}
   using(var main=new MainForm(preview:true)){
    Prepare(main);main.Show();Snapshot(main,"connector-main");main.Size=main.MinimumSize;Snapshot(main,"connector-minimum");
+#if TERMINALLINK_BETA
+   var firewall=main.Controls.Find("betaFirewall",true).Single();
+   Check(firewall.Visible&&firewall.Enabled&&firewall.Parent!.ClientRectangle.Contains(firewall.Bounds),"firewall action fits minimum size");
+   using(var grant=LanControl.Confirmation(LanScope.From(System.Net.IPAddress.Parse("10.0.0.7"),49444,24,"preview")!)){
+    Prepare(grant);grant.Show();Snapshot(grant,"firewall-confirm");Check(grant.AcceptButton==grant.DeclineButton,"no implicit firewall consent");grant.Close();
+   }
+#endif
    main.MaximizeAction.PerformClick();Application.DoEvents();Check(main.WindowState==FormWindowState.Maximized,"caption maximize works");
    var work=Screen.FromHandle(main.Handle).WorkingArea;var bounds=main.RectangleToScreen(main.ClientRectangle);Check(work.Contains(bounds),"maximized content stays inside the monitor work area");
    main.MaximizeAction.PerformClick();Application.DoEvents();Check(main.WindowState==FormWindowState.Normal,"caption restores the same window");
