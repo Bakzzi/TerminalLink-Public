@@ -17,6 +17,7 @@ import org.json.*;
 final class SecureClient {
  interface Listener {void json(JSONObject json);void frame(byte[] bytes);void ended(String reason);}
  final Listener listener;
+ final boolean observe;
  final String host,pin,token;
  final int port;
  volatile boolean running=true;volatile boolean modern;volatile long lastSent,lastReceived;
@@ -27,7 +28,9 @@ final class SecureClient {
  final ExecutorService writer=Executors.newSingleThreadExecutor();
  final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
  private static final String ALIAS="terminallink-device-v1-tls";
- SecureClient(String host,int port,String pin,String token,Listener l){this.host=host;this.port=port;this.pin=pin;this.token=token;listener=l;}
+ SecureClient(String host,int port,String pin,String token,Listener l){this(host,port,pin,token,l,false);}
+ SecureClient(String host,int port,String pin,String token,Listener l,boolean observe){
+  this.observe=observe;this.host=host;this.port=port;this.pin=pin;this.token=token;listener=l;}
  static KeyStore keys() throws Exception {
   KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);
   if(!store.containsAlias(ALIAS)){
@@ -79,14 +82,16 @@ final class SecureClient {
    tls.startHandshake();
    if(!running)return;
    input=new DataInputStream(new BufferedInputStream(tls.getInputStream()));output=new DataOutputStream(new BufferedOutputStream(tls.getOutputStream()));
-   sendNow(new JSONObject().put("op","hello").put("view","text").put("updates",1).put("events",1).put("conversationChunks",1).put("historyPages",1).put("token",token==null?"":token).put("name",Build.MANUFACTURER+" "+Build.MODEL));
-   scheduleHeartbeat(5000);
+   // A separate handshake keeps old hosts from treating a viewer as the active phone.
+   if(observe)sendNow(new JSONObject().put("op","fleetHello").put("view","fleet"));
+   else sendNow(new JSONObject().put("op","hello").put("view","text").put("updates",1).put("events",1).put("conversationChunks",1).put("historyPages",1).put("token",token==null?"":token).put("name",Build.MANUFACTURER+" "+Build.MODEL));
+   if(!observe)scheduleHeartbeat(5000);
    ConversationChunks chunks=new ConversationChunks();
    while(running){
     int length=input.readInt();
     if(length<1||length>32*1024*1024)throw new IOException("잘못된 메시지 길이");
     int type=input.readUnsignedByte();
-    if(type!=1&&type!=2)throw new IOException("지원하지 않는 메시지");
+    if(type!=1&&(observe||type!=2))throw new IOException("지원하지 않는 메시지");
     if(type==1&&length>8*1024*1024)throw new IOException("메시지가 너무 큽니다.");
     byte[] data=new byte[length-1];input.readFully(data);lastReceived=android.os.SystemClock.elapsedRealtime();
     if(type==1){JSONObject message=chunks.accept(new JSONObject(new String(data,java.nio.charset.StandardCharsets.UTF_8)));if(message==null)continue;if(message.optString("type").equals("ready")&&message.optInt("events")==1){modern=true;tls.setSoTimeout(150000);}if(!message.optString("type").equals("ping"))listener.json(message);}else listener.frame(data);
@@ -96,7 +101,7 @@ final class SecureClient {
  }
  void scheduleHeartbeat(long delay){try{timer.schedule(()->{if(!running)return;long interval=modern?45000:5000;long remaining=interval-(android.os.SystemClock.elapsedRealtime()-Math.min(lastSent,lastReceived));if(remaining<=0){send(MainActivity.obj("op","ping"));remaining=interval;}scheduleHeartbeat(remaining);},delay,TimeUnit.MILLISECONDS);}catch(RejectedExecutionException ignored){}}
  void send(JSONObject value){
-  if(!running)return;
+  if(!running||observe&&!FleetWatch.query(value.optString("op")))return;
   try{writer.execute(()->{try{sendNow(value);}catch(Exception e){boolean notify=running;close();if(notify)listener.ended(e.getMessage());}});}catch(RejectedExecutionException ignored){}
  }
  private synchronized void sendNow(JSONObject value)throws Exception{
@@ -105,7 +110,7 @@ final class SecureClient {
   if(data.length>32767)throw new IOException("입력 내용이 너무 깁니다.");
   output.writeInt(data.length+1);output.writeByte(1);output.write(data);output.flush();lastSent=android.os.SystemClock.elapsedRealtime();
  }
- void sendAndClose(JSONObject value){try{writer.execute(()->{try{sendNow(value);}catch(Exception ignored){}finally{close();}});}catch(RejectedExecutionException e){close();}}
+ void sendAndClose(JSONObject value){if(observe){close();return;}try{writer.execute(()->{try{sendNow(value);}catch(Exception ignored){}finally{close();}});}catch(RejectedExecutionException e){close();}}
  void close(){
   Socket tcp;SSLSocket tls;
   // Do not use the send lock here: closing the socket must interrupt a blocked write/handshake.

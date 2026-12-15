@@ -47,6 +47,8 @@ jobs:
           if (!$env:ANDROID_HOME) { throw 'Android SDK is missing on this runner' }
           & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-36' 'build-tools;36.1.0'
           if ($LASTEXITCODE -ne 0) { throw 'SDK setup failed' }
+      - name: Paired PCs, dashboard, handoff and screen consent
+        run: ./tests/multi-pc/check.ps1
       - name: Credential-free Android build
         run: |
           if (Test-Path android/google-services.json) { throw 'Unexpected personal Firebase configuration' }

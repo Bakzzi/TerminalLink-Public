@@ -17,16 +17,29 @@ public final class MainActivity extends Activity {
  boolean awaitingActivityResult;
  @Override public void startActivityForResult(Intent intent,int request){awaitingActivityResult=true;try{super.startActivityForResult(intent,request);}catch(RuntimeException e){awaitingActivityResult=false;throw e;}}
  final Handler ui=new Handler(Looper.getMainLooper());
+ FleetController fleet;
  ConnectionSettings connectionSettings;ImageAttachments attachments;RemoteFiles remoteFiles;
  long composeRevision;
  LinkService link;boolean serviceBound,refreshOnResume;String replySession="",replyPin="",replyKey="";boolean showReply,requestIntent;String openRequestSession="";
  final SecureClient.Listener serviceListener=new SecureClient.Listener(){
-  public void json(JSONObject j){if(j.optString("type").equals("terminalText")&&!resumed){refreshOnResume=true;return;}ui.post(()->{if(link==null)return;client=link.client;wantConnected=link.enabled;connect.setText(wantConnected?"연결 끊기":"연결");if(j.optString("type").startsWith("update"))updates.message(j);else message(j,link.host,link.port);});}
+  public void json(JSONObject j){
+   LinkService source=link;if(source==null||!pin.equals(source.pin))return;
+   final SecureClient channel=source.client;final String identity=source.pin;
+   if(j.optString("type").equals("terminalText")&&!resumed){refreshOnResume=true;return;}ui.post(()->{
+    if(link!=source||!identity.equals(pin)||!identity.equals(source.pin)
+        ||channel!=source.client&&!"connecting".equals(j.optString("type")))return;
+    client=link.client;wantConnected=link.enabled;connect.setText(wantConnected?"연결 끊기":"연결");if(j.optString("type").startsWith("update"))updates.message(j);else message(j,link.host,link.port);});}
   public void frame(byte[] bytes){ui.post(()->setStatus("PC 프로그램을 업데이트하세요."));}
-  public void ended(String why){ui.post(()->{client=link==null?null:link.client;ready=false;if(codex!=null)codex.disconnected();if(attachments!=null)attachments.disconnected();if(remoteFiles!=null)remoteFiles.disconnected();wantConnected=link!=null&&link.enabled;creatingRequest="";closingRequest="";closingId="";dismissTerminalDialog();updateCreateButton();updates.disconnected();terminal.failed("연결이 끊겨 대화 업데이트를 멈췄습니다. 표시된 대화와 작성 중인 글은 유지됩니다.");setStatus("연결 종료: "+why);connect.setText(wantConnected?"연결 끊기":"연결");});}
+  public void ended(String why){
+   String identity=link==null?pin:link.pin;
+   ui.post(()->{if(!identity.equals(pin)||link!=null&&link.canSend())return;client=link==null?null:link.client;ready=false;if(codex!=null)codex.disconnected();if(attachments!=null)attachments.disconnected();if(remoteFiles!=null)remoteFiles.disconnected();wantConnected=link!=null&&link.enabled;creatingRequest="";closingRequest="";closingId="";dismissTerminalDialog();updateCreateButton();updates.disconnected();terminal.failed("연결이 끊겨 대화 업데이트를 멈췄습니다. 표시된 대화와 작성 중인 글은 유지됩니다.");setStatus("연결 종료: "+why);connect.setText(wantConnected?"연결 끊기":"연결");});}
  };
  final ServiceConnection serviceConnection=new ServiceConnection(){
-  public void onServiceConnected(ComponentName name,IBinder binder){link=((LinkService.LocalBinder)binder).get();client=link.client;wantConnected=link.enabled;link.attach(serviceListener,MainActivity.this);refreshSendState();connect.setText(wantConnected?"연결 끊기":"연결");openReply();}
+  public void onServiceConnected(ComponentName name,IBinder binder){link=((LinkService.LocalBinder)binder).get();
+   if(link.enabled&&!pin.equals(link.pin)&&FleetController.directory(prefs).entries.containsKey(link.pin)){
+    pin=link.pin;address.setText(link.host);port.setText(String.valueOf(link.port));fleet.updateLabel();
+   }
+   client=link.client;wantConnected=link.enabled;link.attach(serviceListener,MainActivity.this);refreshSendState();connect.setText(wantConnected?"연결 끊기":"연결");openReply();}
   public void onServiceDisconnected(ComponentName name){link=null;client=null;ready=false;refreshSendState();updateCreateButton();setStatus("PC 연결이 끊겼습니다.");}
  };
  volatile SecureClient client;AppUpdates updates;
@@ -74,7 +87,11 @@ public final class MainActivity extends Activity {
   windowList.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
    public void onNothingSelected(android.widget.AdapterView<?> p){}
    public void onItemSelected(android.widget.AdapterView<?> p,View v,int pos,long id){if(!settingSpinner&&pos>=0&&pos<windowIds.length&&!windowIds[pos].isEmpty()&&!windowIds[pos].equals(selectedId)){selectTab(windowIds[pos]);send(obj("op","select","id",selectedId));}}
-  });LinearLayout sessionRow=row();sessionRow.addView(windowList,new LinearLayout.LayoutParams(0,dp(48),1));
+  });
+  fleet=new FleetController(this);
+  LinearLayout sessionRow=row();
+  sessionRow.addView(fleet.selector,new LinearLayout.LayoutParams(dp(62),dp(48)));
+  sessionRow.addView(windowList,new LinearLayout.LayoutParams(0,dp(48),1));
   unreadTabs=new UnreadTabs(this,sessionRow);
   newTerminal=button("+",v->createTerminal());newTerminal.setTag("new-terminal");TransferViews.toolbar(newTerminal,0xff193336);newTerminal.setTextSize(20);newTerminal.setPadding(0,0,0,0);newTerminal.setTextColor(0xff8bdad3);newTerminal.setContentDescription("새 터미널 추가");newTerminal.setTooltipText("PC에 새 터미널 탭 추가");newTerminal.setEnabled(false);sessionRow.addView(newTerminal,new LinearLayout.LayoutParams(dp(48),dp(48)));
   closeTerminal=button("닫기",v->closeTerminal());closeTerminal.setTag("close-terminal");TransferViews.toolbar(closeTerminal,0xff251f2a);closeTerminal.setPadding(dp(4),0,dp(4),0);closeTerminal.setTextColor(0xffffb5af);closeTerminal.setContentDescription("선택한 PC 탭 닫기");closeTerminal.setEnabled(false);sessionRow.addView(closeTerminal,new LinearLayout.LayoutParams(dp(48),dp(48)));root.addView(sessionRow);
@@ -221,7 +238,7 @@ public final class MainActivity extends Activity {
   String op=o.optString("op");boolean input=op.equals("text")||op.equals("key");
   if(attachments!=null&&attachments.busy&&input)return;
   if((!creatingRequest.isEmpty()||!closingRequest.isEmpty())&&input){setStatus("탭 작업 중입니다. 잠시 기다려주세요.");return;}
-  if(ready&&link!=null){
+  if(ready&&link!=null&&pin.equals(link.pin)){
    if((input||op.equals("select"))&&terminal!=null&&link.canSend())link.messageSend.noteInput(selectedId,terminal.thread,o);
    link.send(o);
   }
@@ -271,7 +288,7 @@ public final class MainActivity extends Activity {
   if(attachments!=null&&attachments.busy){setComposerStatus("첨부를 보내고 있습니다.");return false;}
   if(!creatingRequest.isEmpty()||!closingRequest.isEmpty()){setComposerStatus("탭 작업이 끝나면 보낼 수 있습니다.");return false;}
   if(link!=null&&link.parking){setComposerStatus("PC에 다시 연결 중입니다. 작성한 글은 유지됩니다.");return false;}
-  if(!ready||link==null||!link.canSend()){setComposerStatus("먼저 PC에 연결하세요.");return false;}
+  if(!ready||link==null||!link.canSend()||!pin.equals(link.pin)){setComposerStatus("먼저 PC에 연결하세요.");return false;}
   if(selectedId.isEmpty()&&!openingFirst){setComposerStatus("터미널을 먼저 선택하세요.");return false;}
   return true;
  }
@@ -371,7 +388,7 @@ public final class MainActivity extends Activity {
   String host=address.getText().toString().trim();int n;
   try{n=Integer.parseInt(port.getText().toString());if(n<1||n>65535||host.isEmpty())throw new Exception();}catch(Exception e){wantConnected=false;setStatus("PC 주소와 포트를 확인하세요.");return;}
   ready=false;creatingRequest="";closingRequest="";closingId="";dismissTerminalDialog();updateCreateButton();connect.setText("연결 끊기");setStatus("PC에 직접 연결하고 있습니다…");
-  try{startForegroundService(new Intent(this,LinkService.class).setAction(LinkService.CONNECT).putExtra("host",host).putExtra("port",n).putExtra("pin",pin).putExtra("token",pairToken));}
+  try{startForegroundService(new Intent(this,LinkService.class).setAction(LinkService.CONNECT).putExtra("host",host).putExtra("port",n).putExtra("pin",pin).putExtra("token",pairToken).putExtra("fleet-target",fleet.target));fleet.target="";}
   catch(Exception e){wantConnected=false;setStatus("연결을 시작하지 못했습니다: "+e.getMessage());}
  }
  void notificationPermission(){
@@ -405,7 +422,7 @@ public final class MainActivity extends Activity {
  void readReplyIntent(Intent intent){if(intent!=null&&intent.hasExtra("reply-session")){requestIntent=intent.getBooleanExtra("request-view",false);replyKey=intent.getStringExtra("reply-key");if(replyKey==null)replyKey="";replySession=intent.getStringExtra("reply-session");replyPin=intent.getStringExtra("reply-pin");if(replySession==null)replySession="";if(replyPin==null)replyPin="";}}
  void openReply(){
   if(replySession.isEmpty()||!resumed||link==null||!creatingRequest.isEmpty()||!closingRequest.isEmpty())return;
-  if(!replyPin.equals(prefs.getString("pin",""))){replySession="";setStatus("이 알림은 현재 등록된 PC의 답변이 아닙니다.");return;}
+  if(!replyPin.equals(pin)||!replyPin.equals(prefs.getString("pin",""))){replySession="";setStatus("이 알림은 현재 등록된 PC의 답변이 아닙니다.");return;}
   if(!replyKey.isEmpty()){link.acknowledge(replyKey);replyKey="";}
   if(!link.enabled){wantConnected=true;connect();return;}
   if(!ready||!catalogReady)return;
@@ -432,7 +449,7 @@ public final class MainActivity extends Activity {
    openRequestSession="";link.acknowledgeRequest(selectedId);actions.openRequest();
   }
  }
- @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);attachments.accept(intent,true);if(intent.hasExtra("reply-session"))connectionSettings.close();readReplyIntent(intent);openReply();if(android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES.equals(intent.getAction())){full(false);connectionSettings.show();}}
+ @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);attachments.accept(intent,true);if(intent.hasExtra("reply-session")){fleet.dismiss();connectionSettings.close();}readReplyIntent(intent);openReply();if(android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES.equals(intent.getAction())){full(false);connectionSettings.show();}}
  void updateWeekly(JSONObject conversation){codex.conversation(conversation);}
  void message(JSONObject j,String host,int n){
   String type=j.optString("type");
@@ -448,20 +465,21 @@ public final class MainActivity extends Activity {
    if(closingRequest.isEmpty())closingId="";
   }
   if(type.equals("connecting")){codex.reset();if(remoteFiles!=null)remoteFiles.disconnected();ready=false;updateCreateButton();setStatus("PC에 연결하고 있습니다…");return;}
-  if(type.equals("ready")){if(j.optInt("protocol")<2){wantConnected=false;terminal.clear("텍스트 연결에는 PC 프로그램 1.2.0 이상이 필요합니다.");setStatus("PC 프로그램 업데이트 필요");return;}ready=true;remoteFiles.uploadSupported=j.optInt("sharedUpload")==1;remoteFiles.connected(j.optInt("sharedFiles")==1);attachments.supported=j.optInt("imageUpload")==1;attachments.filesSupported=j.optInt("fileUpload")==1;attachments.remoteSupported=j.optInt("remoteImageUpload")==1;attachments.localSupported=j.optInt("localImageUpload")==1;attachments.remoteFilesSupported=j.optInt("remoteFileUpload")==1;attachments.localFilesSupported=j.optInt("localFileUpload")==1;canCreateTerminal=j.optInt("createTerminal")==1;canCloseTerminal=j.optInt("closeTerminal")==1;updateCreateButton();updates.connected(j.optInt("updates")==1);if(getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE)full(true);if(!pairToken.isEmpty())connectionSettings.close();pairToken="";prefs.edit().putString("host",host).putInt("port",n).putString("pin",pin).apply();deviceLabel.setText("등록된 PC · 기기 인증 완료");setStatus("연결됨 · 터미널 선택");if(resumed&&(prefs.getBoolean("answer-notifications",true)||prefs.getBoolean("request-notifications",true)))ui.postDelayed(()->{if(resumed)notificationPermission();},500);}
+  if(type.equals("ready")){if(j.optInt("protocol")<2){wantConnected=false;terminal.clear("텍스트 연결에는 PC 프로그램 1.2.0 이상이 필요합니다.");setStatus("PC 프로그램 업데이트 필요");return;}ready=true;remoteFiles.uploadSupported=j.optInt("sharedUpload")==1;remoteFiles.connected(j.optInt("sharedFiles")==1);attachments.supported=j.optInt("imageUpload")==1;attachments.filesSupported=j.optInt("fileUpload")==1;attachments.remoteSupported=j.optInt("remoteImageUpload")==1;attachments.localSupported=j.optInt("localImageUpload")==1;attachments.remoteFilesSupported=j.optInt("remoteFileUpload")==1;attachments.localFilesSupported=j.optInt("localFileUpload")==1;canCreateTerminal=j.optInt("createTerminal")==1;canCloseTerminal=j.optInt("closeTerminal")==1;updateCreateButton();updates.connected(j.optInt("updates")==1);if(getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE)full(true);if(!pairToken.isEmpty())connectionSettings.close();pairToken="";fleet.connected();deviceLabel.setText("등록된 PC · 기기 인증 완료");setStatus("연결됨 · 터미널 선택");if(resumed&&(prefs.getBoolean("answer-notifications",true)||prefs.getBoolean("request-notifications",true)))ui.postDelayed(()->{if(resumed)notificationPermission();},500);}
   else if(type.equals("windows")){
    JSONArray arr=j.optJSONArray("windows");if(arr==null)return;
    catalogReady=true;canOpenFirst=arr.length()==0&&canCreateTerminal&&j.optBoolean("firstWindow",false);
    int offset=j.optBoolean("chooseTab")&&arr.length()>0?1:0;
    windowIds=new String[arr.length()+offset];String[] labels=new String[windowIds.length];windowLabels=labels;
    if(offset==1){windowIds[0]="";labels[0]="터미널을 선택하세요";}
-   String desired=j.optString("selectId",selectedId);if(desired.isEmpty()||desired.equals("null"))desired=selectedId;
+   String desired=j.optString("selectId",selectedId);if(offset==0&&(desired.isEmpty()||desired.equals("null")))desired=selectedId;
    int choose=0;for(int i=offset;i<windowIds.length;i++){JSONObject w=arr.optJSONObject(i-offset);windowIds[i]=w.optString("id");labels[i]=w.optString("title");if(windowIds[i].equals(desired))choose=i;}
    settingSpinner=true;ArrayAdapter<String> a=unreadTabs.adapter(labels);windowList.setAdapter(a);windowList.setSelection(choose);settingSpinner=false;
    if(windowIds.length==0){selectedId="";terminal.clear(canOpenFirst?"열려 있는 터미널이 없습니다. + 버튼으로 PC에서 Windows Terminal을 여세요.":"PC에서 터미널 창을 열거나 공유 설정을 확인하세요.");setStatus("");setComposerStatus("");}
    else if(windowIds[choose].isEmpty()){selectedId="";terminal.clear("열린 탭 목록에서 사용할 터미널을 선택하세요.");}
    else selectTab(windowIds[choose]);
    codex.catalog(j.optBoolean("codexControls"));updateCreateButton();openReply();
+   if(j.optBoolean("fleetMissing")){fleet.cancelDelivery();setComposerStatus("선택한 작업이 종료되었거나 공유가 해제됐어요. 다른 탭을 선택하세요.");}
   }else if(type.equals("terminalCreated")||type.equals("terminalCreateError")){
    if(j.optString("request").equals(creatingRequest)){
     creatingRequest="";updateCreateButton();
@@ -475,7 +493,7 @@ public final class MainActivity extends Activity {
   }else if(type.equals("terminalText")){
    if(!j.optString("id").equals(selectedId)||link==null||!link.selection.accepts(j))return;
    if(!resumed){refreshOnResume=true;return;}
-   terminal.update(j);if(showReply&&selectedId.equals(replyTarget)&&terminal.messages!=null){terminal.conversationButton.performClick();terminal.latest();showReply=false;}
+   terminal.update(j);fleet.arrived(j);if(showReply&&selectedId.equals(replyTarget)&&terminal.messages!=null){terminal.conversationButton.performClick();terminal.latest();showReply=false;}
    String name=j.optString("title");updateActions(j);setStatus("");openNotifiedRequest(j);
    if(j.has("conversation"))unreadTabs.schedule();
    int pos=java.util.Arrays.asList(windowIds).indexOf(selectedId);if(pos>=0&&!name.isEmpty()){ArrayAdapter<String> adapter=(ArrayAdapter<String>)windowList.getAdapter();if(adapter!=null&&!name.equals(adapter.getItem(pos))){settingSpinner=true;windowLabels[pos]=name;adapter.notifyDataSetChanged();settingSpinner=false;}}
@@ -497,7 +515,8 @@ public final class MainActivity extends Activity {
 @Override public void onConfigurationChanged(android.content.res.Configuration c){super.onConfigurationChanged(c);if(ready)full(c.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE);if(connectionSettings!=null)connectionSettings.resize();}
 @Override public void onBackPressed(){if(fullscreen){full(false);return;}super.onBackPressed();}
 void disconnect(){if(attachments!=null)attachments.disconnected();if(remoteFiles!=null)remoteFiles.disconnected();wantConnected=false;if(link!=null)link.disconnect();client=null;ready=false;creatingRequest="";closingRequest="";closingId="";dismissTerminalDialog();updateCreateButton();if(updates!=null)updates.disconnected();connect.setText("연결");terminal.clear("연결되지 않음");setStatus("연결되지 않음");}
- void forgetRegistration(){TransferViews.show(this,new AlertDialog.Builder(this).setTitle("PC 등록을 삭제할까요?").setMessage("이 휴대폰에 저장된 PC 등록을 삭제합니다. 다시 연결하려면 QR이나 코드로 등록해야 합니다.").setPositiveButton("삭제",(d,w)->{wantConnected=false;disconnect();prefs.edit().clear().apply();pin="";pairToken="";address.setText("");port.setText("49443");deviceLabel.setText("등록된 PC 없음");connectionSettings.show();}).setNegativeButton("취소",null),true);}
+ void forgetRegistration(){TransferViews.show(this,new AlertDialog.Builder(this).setTitle("PC 등록을 삭제할까요?").setMessage("선택한 PC 등록만 이 휴대폰에서 삭제합니다. 다른 PC 등록은 유지됩니다.").setPositiveButton("삭제",(d,w)->{if(!fleet.canLeave())return;String removed=pin;
+   fleet.changePc("");fleet.forget(removed);fleet.updateLabel();pairToken="";address.setText("");port.setText("49443");deviceLabel.setText("등록된 PC 없음");connectionSettings.show();}).setNegativeButton("취소",null),true);}
  void codeDialog(){EditText e=input("tr1: 로 시작하는 등록 코드","");e.setSingleLine(false);TransferViews.show(this,new AlertDialog.Builder(this).setTitle("PC 등록 코드").setView(e).setPositiveButton("등록",(d,w)->pair(e.getText().toString().trim())).setNegativeButton("취소",null),false);}
  void pair(String code){
   try{
@@ -506,8 +525,11 @@ void disconnect(){if(attachments!=null)attachments.disconnected();if(remoteFiles
    JSONObject j=new JSONObject(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));
    String p=j.getString("pin"),t=j.getString("token"),h=j.getString("host");int n=j.getInt("port");
    if(j.getInt("v")!=1||!p.matches("[A-F0-9]{64}")||!t.matches("[A-F0-9]{64}")||h.length()>253||n<1||n>65535)throw new Exception();
-   wantConnected=false;disconnect();pin=p;pairToken=t;address.setText(h);port.setText(""+n);
-   deviceLabel.setText("PC에서 이 기기 승인 · "+SecureClient.fingerprint().substring(0,16));
+   if(!FleetDirectory.valid(p,h,n))throw new Exception();
+   String device=SecureClient.fingerprint().substring(0,16);
+   if(!fleet.canLeave())return;
+   fleet.changePc(p);pairToken=t;address.setText(h);port.setText(""+n);
+   deviceLabel.setText("PC에서 이 기기 승인 · "+device);
    connectionSettings.show();wantConnected=true;connect();
   }catch(Exception e){setStatus("올바른 TerminalLink 등록 코드를 입력하세요.");}
  }
@@ -527,7 +549,7 @@ void disconnect(){if(attachments!=null)attachments.disconnected();if(remoteFiles
  static boolean focused(Window window){return window!=null&&window.getDecorView().hasWindowFocus();}
  @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus&&terminal!=null)terminal.scheduleRead();}
 
- @Override protected void onResume(){super.onResume();resumed=true;updateForeground=true;codex.poll();if(unreadTabs!=null)unreadTabs.refresh();if(link!=null){link.viewState();if(!link.canSend()){ready=false;updateCreateButton();}}if(terminal!=null)terminal.scheduleRead();if(updates!=null)updates.resume();if(remoteFiles!=null)remoteFiles.resume();if(link!=null){client=link.client;wantConnected=link.enabled;}if(connectionSettings!=null)connectionSettings.refresh();if(refreshOnResume&&link!=null){refreshOnResume=false;if(link.ready&&link.lastFrame!=null)message(link.lastFrame,link.host,link.port);}openReply();}
- @Override protected void onPause(){resumed=false;updateForeground=false;if(link!=null)link.viewState();if(terminal!=null)terminal.pauseReading();dismissTerminalDialog();codex.pause();super.onPause();}
- @Override protected void onDestroy(){if(unreadTabs!=null)unreadTabs.close();if(remoteFiles!=null)remoteFiles.close();if(attachments!=null)attachments.close();if(connectionSettings!=null)connectionSettings.close();if(link!=null)link.detach(serviceListener);if(serviceBound){unbindService(serviceConnection);serviceBound=false;}if(updates!=null)updates.close();if(actions!=null)actions.clear();if(terminal!=null)terminal.pauseReading();ui.removeCallbacksAndMessages(null);super.onDestroy();}
+ @Override protected void onResume(){super.onResume();resumed=true;fleet.resume();updateForeground=true;codex.poll();if(unreadTabs!=null)unreadTabs.refresh();if(link!=null){link.viewState();if(!link.canSend()){ready=false;updateCreateButton();}}if(terminal!=null)terminal.scheduleRead();if(updates!=null)updates.resume();if(remoteFiles!=null)remoteFiles.resume();if(link!=null){client=link.client;wantConnected=link.enabled;}if(connectionSettings!=null)connectionSettings.refresh();if(refreshOnResume&&link!=null){refreshOnResume=false;if(link.ready&&link.lastFrame!=null)message(link.lastFrame,link.host,link.port);}openReply();}
+ @Override protected void onPause(){resumed=false;fleet.pause();updateForeground=false;if(link!=null)link.viewState();if(terminal!=null)terminal.pauseReading();dismissTerminalDialog();codex.pause();super.onPause();}
+ @Override protected void onDestroy(){if(fleet!=null)fleet.dismiss();if(unreadTabs!=null)unreadTabs.close();if(remoteFiles!=null)remoteFiles.close();if(attachments!=null)attachments.close();if(connectionSettings!=null)connectionSettings.close();if(link!=null)link.detach(serviceListener);if(serviceBound){unbindService(serviceConnection);serviceBound=false;}if(updates!=null)updates.close();if(actions!=null)actions.clear();if(terminal!=null)terminal.pauseReading();ui.removeCallbacksAndMessages(null);super.onDestroy();}
 }

@@ -22,6 +22,7 @@ assert activity.count("dp(TransferViews.SELECTOR_INSET)") == 2
 for filename in ("ReadingView.java", "CodexControls.java"):
     assert "TransferViews.toolbarMenu(" in (src / filename).read_text(encoding="utf8")
 
+(out / "FleetWatch.java").write_bytes((src / "FleetWatch.java").read_bytes())
 fixture = Path(__file__).with_name("FirstWindowJvm.java").read_text(encoding="utf8")
 history = (src / "HistoryPages.java").read_text(encoding="utf8")
 for marker, body in {

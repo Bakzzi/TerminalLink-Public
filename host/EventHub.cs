@@ -11,7 +11,7 @@ internal sealed class SelectionPulse {
  internal Task<bool> Wait(int timeout,CancellationToken token)=>pulse.WaitAsync(timeout,token);
 }
 
-internal sealed class EventHub : IDisposable {
+internal sealed partial class EventHub : IDisposable {
  internal sealed class Terminal {
   internal readonly ConsoleTarget Target;
   internal readonly ConfirmedModel Settings=new();
@@ -39,6 +39,8 @@ internal sealed class EventHub : IDisposable {
   internal int Selection=>Volatile.Read(ref selection);
   internal bool Retrying=>Volatile.Read(ref retry)!=0;
   internal bool Working;
+  internal readonly bool FleetOnly;
+  internal readonly FleetActivity Activity=new();
   internal void Retry()=>Interlocked.Exchange(ref retry,1);
   internal volatile Conversation? Conversation;internal Conversation? LastOriginal;
   internal AnswerRead? LatestAnswer,PublishedRead;
@@ -49,13 +51,13 @@ internal sealed class EventHub : IDisposable {
   internal NotificationInput.Prompt? Prompt;
   internal bool Active;
   internal bool Selected=>Volatile.Read(ref selected)!=null;
-  internal Terminal(ConsoleTarget target){Target=target;}
+  internal Terminal(ConsoleTarget target,bool fleetOnly=false){Target=target;FleetOnly=fleetOnly;}
   internal void Follow(ConsoleBridge reader){Volatile.Write(ref selected,reader);Interlocked.Increment(ref selection);}
   internal void Unfollow(ConsoleBridge reader){if(ReferenceEquals(Interlocked.CompareExchange(ref selected,null,reader),reader))Interlocked.Increment(ref selection);}
-  internal long OriginalChange()=>Guid.TryParse(Thread,out var id)?CodexPaths.Rollouts.ChangedSince(id):0;
+  internal long OriginalChange()=>!FleetOnly&&Guid.TryParse(Thread,out var id)?CodexPaths.Rollouts.ChangedSince(id):0;
   internal bool Busy=>Selected||Active||Working||MissingSince!=0;
   internal bool AskForFullEvidence(ConsoleFrame frame,long now){
-   if(frame.complete||now-expandedAt<5000)return false;
+   if(frame.complete||now-expandedAt<5000||FleetOnly&&expandedAt>=0)return false;
    needFullSample=true;return true;
   }
   internal bool NeedsFullSample(long now)=>needFullSample||Volatile.Read(ref retry)!=0||
@@ -75,12 +77,12 @@ internal sealed class EventHub : IDisposable {
    (now>=NextNative||Changed(originalChange)||expedited);
   internal bool EvidenceDue(long now,long originalChange,bool newFrame,bool expedited)=>
    now>=nextEvidence||Changed(originalChange)||newFrame||expedited;
-  internal void Sampled(long now,bool busy,bool obtained){
-   NextNative=now+(obtained&&!busy?4000:1000);
+  internal void Sampled(long now,bool busy,bool obtained,bool fleetOnly=false){
+   NextNative=now+(fleetOnly||obtained&&!busy?4000:1000);
    retryNative=obtained?0:now+1000;
   }
-  internal void Observed(long now,long originalChange,bool busy,bool remote){
-   sourceChange=originalChange;nextEvidence=now+(busy?2000:remote?4000:8000);
+  internal void Observed(long now,long originalChange,bool busy,bool remote,bool fleetOnly=false){
+   sourceChange=originalChange;nextEvidence=now+(fleetOnly?4000:busy?2000:remote?4000:8000);
   }
  }
  sealed record Watch(string Id,Terminal Terminal,bool Full,int Priority,ConsoleFrame? SelectedAtStart);
@@ -106,11 +108,22 @@ internal sealed class EventHub : IDisposable {
  internal Action<ReadEvent>? ReadNotification;
  internal Action<string,Conversation?>? RequestObservation;
  internal EventHub(Func<List<TerminalWindow>> allowed,AnswerReadStore? reads=null){this.allowed=allowed;Reads=reads??new(null);worker=Task.Run(Loop);}
- internal Terminal Track(ConsoleTarget target){lock(sync){if(terminals.TryGetValue(target.Id,out var old))return old;if(terminals.Count>=32)throw new IOException("공유 탭은 최대 32개입니다.");var item=new Terminal(target);terminals.Add(target.Id,item);return item;}}
+ internal Terminal Track(ConsoleTarget target){
+  lock(sync){
+   if(terminals.TryGetValue(target.Id,out var old)&&!old.FleetOnly)return old;
+   // An observer never consumes a real watch slot or sets its event baseline.
+   if(old==null&&terminals.Count>=32){
+    var temporary=terminals.Values.FirstOrDefault(t=>t.FleetOnly);
+    if(temporary==null)throw new IOException("공유 탭은 최대 32개입니다.");
+    terminals.Remove(temporary.Target.Id);
+   }
+   return terminals[target.Id]=new Terminal(target);
+  }
+ }
  internal Notice[] Pending(string epoch,long after){lock(sync)return epoch==Epoch?journal.Where(x=>x.sequence>after).Select(x=>x.value).OfType<Notice>().ToArray():Array.Empty<Notice>();}
  internal long Head{get{lock(sync)return sequence;}}
  internal long Stamp(string id){lock(sync)return terminals.TryGetValue(id,out var t)?t.Stamp:0;}
- internal object Snapshot(){lock(sync)return new{type="eventSnapshot",epoch=Epoch,sequence,states=terminals.Values.Where(t=>t.LastOriginal!=null).Select(t=>State(t,t.LastOriginal!.messages.Where(m=>m.role=="assistant"&&(m.phase=="final"||m.phase=="final_answer")).TakeLast(1).ToArray(),t.Sequence)).ToArray()};}
+ internal object Snapshot(){lock(sync)return new{type="eventSnapshot",epoch=Epoch,sequence,states=terminals.Values.Where(t=>!t.FleetOnly&&t.LastOriginal!=null).Select(t=>State(t,t.LastOriginal!.messages.Where(m=>m.role=="assistant"&&(m.phase=="final"||m.phase=="final_answer")).TakeLast(1).ToArray(),t.Sequence)).ToArray()};}
  internal object? Since(ref long after){lock(sync){if(after>sequence||journal.Count>0&&after<journal[0].sequence-1){after=sequence;return Snapshot();}long cursor=after;var items=journal.Where(x=>x.sequence>cursor).Take(32).ToArray();if(items.Length==0)return null;after=items[^1].sequence;return new{type="eventBatch",epoch=Epoch,sequence=after,events=items};}}
  internal static long ReplySequence(Conversation? conversation)=>ConversationReader.IsOriginal(conversation)?conversation!.messages.Where(m=>m.role=="user").Select(m=>m.sequence).DefaultIfEmpty().Max():0;
  static Notice State(Terminal t,ConversationMessage[] answers,long baseline)=>new("replyEvent",t.Target.Id,t.ObservedFrame?.title??t.Target.Name,new(t.Thread,answers.Select(DisplayText.Preview).ToArray(),false,t.LastOriginal?.requests??Array.Empty<QueuedQuestion>(),t.LastOriginal?.source??"record",t.LastOriginal?.readOnly??false),baseline,t.Prompt,t.Active,t.RequestKey,t.Stamp,t.RepliedThrough,t.PublishedRead,answers.GroupBy(a=>a.sequence).ToDictionary(g=>g.Key,g=>AnswerReadStore.Key(g.First()).digest));
@@ -125,8 +138,14 @@ internal sealed class EventHub : IDisposable {
  async Task PollTerminals(List<Notice> alerts,List<ReadEvent> reads){
   var permitted=allowed();
   if(Monitor?.Invoke()==true&&Environment.TickCount64-lastDiscovery>5000){lastDiscovery=Environment.TickCount64;foreach(var target in ConsoleNative.Targets(permitted).Take(32))try{Track(target);}catch(Exception)when(!life.IsCancellationRequested){}}
-  KeyValuePair<string,Terminal>[] tracked;lock(sync)tracked=terminals.ToArray();
-  bool Permitted(Terminal t)=>t.Target.Valid&&permitted.Any(w=>w.Handle==t.Target.Window.Handle&&w.Pid==t.Target.Window.Pid);
+  KeyValuePair<string,Terminal>[] tracked;
+  lock(sync){
+   ExpireFleet(Environment.TickCount64);
+   tracked=terminals.ToArray();
+  }
+  bool Permitted(Terminal t)=>t.FleetOnly
+   ?LiveFleet(t)&&FleetDashboard.Shared(t.Target,permitted)&&t.Target.Valid
+   :t.Target.Valid&&permitted.Any(w=>w.Handle==t.Target.Window.Handle&&w.Pid==t.Target.Window.Pid);
   var queue=new List<Watch>();long now=Environment.TickCount64;
   // A slow background discovery must not be ahead of the selected tab.
   foreach(var pair in tracked.OrderByDescending(p=>p.Value.Selected)){
@@ -134,7 +153,7 @@ internal sealed class EventHub : IDisposable {
    try{
     if(!permitted.Any(w=>w.Pid==t.Target.OriginalWindow.Pid)){Forget(pair.Key,t);continue;}
     int selection=t.Selection;var selected=t.SelectedFrame;long change=t.OriginalChange();
-    bool expedited=t.Retrying||selection!=t.ObservedSelection||t.MissingSince!=0;
+    bool expedited=t.Retrying||selection!=t.ObservedSelection||!t.FleetOnly&&t.MissingSince!=0;
     bool full=t.NeedsFullSample(now)&&selected is not {complete:true};
     if(selected!=null){
      // The compact live reader keeps its frame when the full sampler produces
@@ -151,7 +170,7 @@ internal sealed class EventHub : IDisposable {
     }else t.SeenSelected=null;
     if(inFlight!=null||!t.Poll.NativeDue(now,change,full||expedited))continue;
     // An overdue safety pass cannot starve behind newly changed busy tabs.
-    int priority=t.Selected?0:t.Poll.Changed(change)||now-t.Poll.NextNative>=4000?1:t.Busy||full?2:3;
+    int priority=t.Selected?0:t.FleetOnly?4:t.Poll.Changed(change)||now-t.Poll.NextNative>=4000?1:t.Busy||full?2:3;
     queue.Add(new(pair.Key,t,full,priority,selected));
    }catch(Exception)when(!life.IsCancellationRequested){}
   }
@@ -180,12 +199,12 @@ internal sealed class EventHub : IDisposable {
     var frame=PreferSample(selected,watch.SelectedAtStart,sample?.frame,watch.Full);
     bool changed=!ReferenceEquals(t.ObservedFrame,frame);
     if(watch.Full&&frame!=null&&frame.complete)t.FullSampleTaken(now);
-    if(!obtained&&selected==null){t.Poll.Sampled(now,t.Busy,false);continue;}
+    if(!obtained&&selected==null){t.Poll.Sampled(now,t.Busy,false,t.FleetOnly);continue;}
     if(selected!=null)t.SeenSelected=selected;
     long change=t.OriginalChange();
     if(t.Poll.EvidenceDue(now,change,changed,t.Retrying||selection!=t.ObservedSelection||t.MissingSince!=0))
      Observe(watch.Id,t,frame,change,selection,alerts,reads);
-    t.Poll.Sampled(now,t.Busy,obtained&&frame!=null);
+    t.Poll.Sampled(now,t.Busy,obtained&&frame!=null,t.FleetOnly);
    }catch(Exception)when(!life.IsCancellationRequested){}
   }
  }
@@ -193,10 +212,10 @@ internal sealed class EventHub : IDisposable {
   selected!=null&&(captured==null||!full||!ReferenceEquals(selected,selectedAtStart))?selected:captured;
  static bool Working(ConsoleFrame frame)=>frame.text.AsSpan(Math.Max(0,frame.text.Length-2048)).Contains("esc to interrupt",StringComparison.OrdinalIgnoreCase);
  void Forget(string id,Terminal terminal){
-  try{RequestObservation?.Invoke(id,null);}catch(Exception)when(!life.IsCancellationRequested){}
+  if(!terminal.FleetOnly)try{RequestObservation?.Invoke(id,null);}catch(Exception)when(!life.IsCancellationRequested){}
   lock(sync){
    if(life.IsCancellationRequested||!terminals.TryGetValue(id,out var tracked)||!ReferenceEquals(tracked,terminal))return;
-   terminals.Remove(id);Add(new{type="replyWatchClosed",id});
+   terminals.Remove(id);if(!terminal.FleetOnly)Add(new{type="replyWatchClosed",id});
   }
  }
  void Observe(string id,Terminal t,ConsoleFrame? frame,long change,int selection,List<Notice> alerts,List<ReadEvent> reads){
@@ -206,7 +225,7 @@ internal sealed class EventHub : IDisposable {
    // Disk/owner discovery can be slow. Never hold the connection's event-state
    // lock while reading an original record; publish the result atomically below.
    var conversation=frame!=null?t.Read(frame):null;
-   CodexControls.Observe(conversation);
+   if(!t.FleetOnly)CodexControls.Observe(conversation);
    if(frame!=null&&!ConversationReader.IsOriginal(conversation))t.AskForFullEvidence(frame,Environment.TickCount64);
    var display=t.Selected&&frame!=null?t.ForDisplay(frame,conversation):null;
    if(t.Selection!=selection)return;
@@ -216,10 +235,12 @@ internal sealed class EventHub : IDisposable {
     t.PublishView(selection,display??conversation);
    var latest=ReferenceEquals(t.LastOriginal,conversation)?t.LatestAnswer:AnswerReadStore.Latest(conversation);
    bool read=conversation!=null&&Reads.Contains(conversation.id,latest);
-   RequestObservation?.Invoke(id,conversation);
+   if(!t.FleetOnly)RequestObservation?.Invoke(id,conversation);
    lock(sync){
    if(life.IsCancellationRequested||!terminals.TryGetValue(id,out var current)||!ReferenceEquals(t,current))return;
-   t.Poll.Observed(Environment.TickCount64,change,t.Busy||!ConversationReader.IsOriginal(conversation),t.LastOriginal?.source=="remote"||conversation?.source=="remote");
+   t.Poll.Observed(Environment.TickCount64,change,t.Busy||!ConversationReader.IsOriginal(conversation),
+    t.LastOriginal?.source=="remote"||conversation?.source=="remote",t.FleetOnly);
+   t.Activity.Observe(frame,conversation,t.Working,Environment.TickCount64);
    if(frame==null){t.Conversation=null;return;}
    // Only verified original records may drive conversation notifications.
    // A temporary read miss is not a provider completion. Retain request and
@@ -232,7 +253,7 @@ internal sealed class EventHub : IDisposable {
    var confirmedRead=read?latest:null;
    if(t.PublishedRead!=confirmedRead||t.ReadThread!=conversation.id){
     t.ReadThread=conversation.id;t.PublishedRead=confirmedRead;
-    if(confirmedRead!=null){var update=new ReadEvent(id,conversation.id,confirmedRead);Add(update);reads.Add(update);}
+    if(!t.FleetOnly&&confirmedRead!=null){var update=new ReadEvent(id,conversation.id,confirmedRead);Add(update);reads.Add(update);}
    }
    bool sameHistory=ReferenceEquals(t.LastOriginal?.messages,conversation.messages);
    if(ReferenceEquals(t.LastOriginal,conversation)&&frame.text==t.ObservedText&&frame.title==t.ObservedTitle&&t.MissingSince==0){
@@ -254,8 +275,12 @@ internal sealed class EventHub : IDisposable {
    long repliedThrough=sameHistory?t.RepliedThrough:ReplySequence(conversation);
    string stateKey=JsonSerializer.Serialize(new{conversation.id,repliedThrough,active,requestKey,question=prompt?.question,choices=prompt?.choices,followup=prompt?.followup,questionKind=prompt?.questionKind,pending});
    bool changed=stateKey!=t.StateKey;
+   if(sameThread&&changed&&(active||t.Active))t.Activity.RequestChanged(Environment.TickCount64);
    t.Thread=conversation.id;t.Sequence=lastSequence;t.Conversation=conversation;t.LastOriginal=conversation;t.Prompt=prompt;t.Active=active;t.RequestKey=requestKey;t.RepliedThrough=repliedThrough;t.ObservedText=frame.text;t.ObservedTitle=frame.title;
-   if(changed||answers.Length>0){t.StateKey=stateKey;t.Stamp=stamp=Math.Max(stamp+1,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());var notice=State(t,answers,baseline);Add(notice);alerts.Add(notice);}
+   if(changed||answers.Length>0){
+    t.StateKey=stateKey;
+    if(!t.FleetOnly){t.Stamp=stamp=Math.Max(stamp+1,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());var notice=State(t,answers,baseline);Add(notice);alerts.Add(notice);}
+   }
    }
  }
  public void Dispose(){life.Cancel();try{worker.Wait(5000);}catch{}try{inFlight?.Wait(1000);}catch{}sampler.Dispose();lock(sync){terminals.Clear();journal.Clear();}life.Dispose();}

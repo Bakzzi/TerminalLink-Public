@@ -34,7 +34,11 @@ final class FirstWindowJvm {
    AlertDialog create(){return d;}
   }
  }
+ String pin="A";
+ static class Fleet {boolean canceled;void cancelDelivery(){canceled=true;}}
+ Fleet fleet=new Fleet();
  static class Link {
+  String pin="A",fleetTarget="";
   boolean parking,connected=true;
   String pendingCreate="",pendingClose="",selectedId="";
   JSONObject windowsMessage,lastFrame;
@@ -124,6 +128,20 @@ final class FirstWindowJvm {
   check(a.creatingRequest.isEmpty()&&a.newTerminal.enabled&&a.sent.size()==4,"reconnect unlocks without replay");
   a.receive(obj("type","windows","chooseTab",true,"windows",new JSONArray().put(obj("id","x")).put(obj("id","y"))));
   check(a.selectedId.isEmpty()&&!a.newTerminal.enabled&&!a.closeTerminal.enabled&&!a.inputReady(),"ambiguous first window requires explicit selection");
+  var view=new FirstWindowJvm();
+  view.link.fleetTarget="wanted";
+  view.list(false,"other","other","wanted");
+  check(view.selectedId.equals("wanted")&&view.link.selectedId.equals("wanted")&&view.inputReady(),"open the exact tab irrespective of server default");
+  view.link.pin="B";
+  check(!view.inputReady(),"a stale phone view cannot write to another PC with the same tab ID");
+  view.link.pin="A";view.link.fleetTarget="closed";
+  view.list(false,"other","other","wanted");
+  check(view.fleet.canceled&&view.selectedId.isEmpty()&&view.link.selectedId.isEmpty()&&!view.inputReady(),"closed tab must not fall back to a previously selected tab");
+  view.list(false,"","wanted","other");
+  check(!view.inputReady(),"refresh after disappearance still requires explicit selection");
+  view.link.fleetTarget="two";
+  view.list(false,"","one","two","two");
+  check(!view.inputReady(),"two identical session IDs cannot be opened automatically");
   System.out.println("PASS "+checks+" mobile first-window and existing-tab control checks");
  }
 }

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Win32;
 using QRCoder;
 namespace TerminalLink;
 internal sealed class MainForm : ConnectorForm {
@@ -15,6 +16,8 @@ internal sealed class MainForm : ConnectorForm {
  RemoteServer? server;
  readonly WindowShareSelection shares=new();readonly System.Windows.Forms.Timer discovery=new(){Interval=2000};
  readonly CheckBox automatic=new(){Text="새 터미널 창 자동 공유",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=ConnectorTheme.Muted,Margin=new Padding(0,4,0,8)};bool updatingWindows,restoringAutomatic;
+ readonly CheckBox screenView=new(){Text="화면 보기 허용 · 모든 모니터와 창",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=ConnectorTheme.Muted,Margin=new Padding(22,4,0,8)};
+ bool viewing,requestingScreenView;
  string windowSignature="";
  bool updateRestored=true;
  readonly Button start=Button("연결 대기 시작");
@@ -32,7 +35,9 @@ internal sealed class MainForm : ConnectorForm {
   var terminalCard=ConnectorTheme.Card();terminalCard.RowCount=3;terminalCard.RowStyles.Add(new(SizeType.Absolute,42));terminalCard.RowStyles.Add(new(SizeType.Absolute,32));terminalCard.RowStyles.Add(new(SizeType.Percent,100));
   var discoveryRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=new Padding(0)};discoveryRow.ColumnStyles.Add(new(SizeType.Percent,100));discoveryRow.ColumnStyles.Add(new(SizeType.AutoSize));
   discoveryRow.Controls.Add(ConnectorTheme.Label("공유할 Windows Terminal",11),0,0);var refresh=Button("목록 새로고침");refresh.Margin=new Padding(0);discoveryRow.Controls.Add(refresh,1,0);
-  terminalCard.Controls.Add(discoveryRow,0,0);terminalCard.Controls.Add(automatic,0,1);terminalCard.Controls.Add(windows,0,2);root.Controls.Add(terminalCard,0,1);
+  var sharing=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0)};
+  sharing.Controls.Add(automatic);sharing.Controls.Add(screenView);
+  terminalCard.Controls.Add(discoveryRow,0,0);terminalCard.Controls.Add(sharing,0,1);terminalCard.Controls.Add(windows,0,2);root.Controls.Add(terminalCard,0,1);
   var connection=ConnectorTheme.Card();connection.RowCount=5;foreach(int height in new[]{28,52,54,29,25})connection.RowStyles.Add(new(SizeType.Absolute,height));
   connection.Controls.Add(ConnectorTheme.Label("휴대폰 연결",11),0,0);
   var addressRow=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new Padding(0)};
@@ -50,6 +55,17 @@ internal sealed class MainForm : ConnectorForm {
   endpoint.Text=string.IsNullOrWhiteSpace(identity.Config.Endpoint)?LocalAddress():identity.Config.Endpoint;port.Value=identity.Config.Port;
   shares.Automatic=identity.Config.AutoShareTerminals||launchArgs?.Contains("--auto-share")==true;
   automatic.Checked=shares.Automatic;
+  screenView.CheckedChanged+=(_,_)=>{
+   if(screenView.Checked){
+    requestingScreenView=true;
+    bool confirmed;
+    try{confirmed=ConnectorDialog.Confirm(this,"등록한 휴대폰에서 이 PC의 모든 모니터와 열린 창을 선택해 볼 수 있습니다. 공유 목록에서 선택하지 않은 터미널, 알림과 창 제목도 보일 수 있습니다.\n\n화면 보기로는 PC를 조작할 수 없습니다. PC를 잠그거나 연결 대기를 중지하면 허용이 해제됩니다.","화면 보기 허용","허용");}
+    finally{requestingScreenView=false;}
+    if(!confirmed||!screenView.Checked){screenView.Checked=false;return;}
+    ScreenView.Access.Allow();Log("등록된 휴대폰의 화면 보기 허용");
+   }else ScreenView.Access.Revoke();
+   UpdateScreenStatus();
+  };
   automatic.CheckedChanged+=(_,_)=>{
    if(restoringAutomatic)return;
    try{identity.SaveAutoShare(automatic.Checked);}
@@ -61,8 +77,8 @@ internal sealed class MainForm : ConnectorForm {
   };
   windows.ItemCheck+=(_,e)=>{if(updatingWindows)return;shares.Check((TerminalWindow)windows.Items[e.Index],e.NewValue==CheckState.Checked);BeginInvoke((Action)UpdateAllowed);};
   start.Click+=(_,_)=>{
-   if(server!=null){server.Dispose();server=null;start.Text="연결 대기 시작";state.Text="연결 대기 중지됨";return;}
-   UpdateAllowed();lock(sync){if(permitted.Count==0&&!shares.Automatic){ConnectorDialog.Notice(this,"공유할 터미널을 하나 이상 체크하세요.");return;}}
+   if(server!=null){screenView.Checked=false;server.Dispose();server=null;start.Text="연결 대기 시작";state.Text="연결 대기 중지됨";return;}
+   UpdateAllowed();lock(sync){if(permitted.Count==0&&!shares.Automatic&&!ScreenView.Access.Allowed){ConnectorDialog.Notice(this,"공유할 터미널을 선택하거나 화면 보기를 허용하세요.");return;}}
    try{identity.SaveConnection(endpoint.Text.Trim(),(int)port.Value);StartListening();}
    catch(Exception ex){ConnectorDialog.Notice(this,ex.Message);}
   };
@@ -75,12 +91,15 @@ internal sealed class MainForm : ConnectorForm {
   };
   revoke.Click+=(_,_)=>{
    if(!ConnectorDialog.Confirm(this,"등록된 휴대폰의 접속 권한을 해제할까요?","등록 해제","등록 해제"))return;
+   screenView.Checked=false;
    try{identity.Revoke();}
    catch(Exception e)when(e is IOException or UnauthorizedAccessException){ConnectorDialog.Notice(this,"등록 해제를 저장하지 못했습니다. 기존 등록은 유지됩니다.");return;}
    server?.Disconnect();UpdatePeer();Log("휴대폰 등록 해제됨");
   };
-  FormClosing+=(_,_)=>{discovery.Stop();discovery.Dispose();server?.Dispose();identity.Dispose();};
-  discovery.Tick+=async(_,_)=>{RefreshWindows(false);await AutomaticUpdates.Check(UpdateIdle,SaveUpdateState,()=>{server?.PauseForUpdate();Close();},Log);};discovery.Start();
+  SystemEvents.SessionSwitch+=SessionChanged;
+  SystemEvents.PowerModeChanged+=PowerChanged;
+  FormClosing+=(_,_)=>{SystemEvents.SessionSwitch-=SessionChanged;SystemEvents.PowerModeChanged-=PowerChanged;ScreenView.Access.Revoke();discovery.Stop();discovery.Dispose();server?.Dispose();identity.Dispose();};
+  discovery.Tick+=async(_,_)=>{UpdateScreenStatus();RefreshWindows(false);await AutomaticUpdates.Check(UpdateIdle,SaveUpdateState,()=>{server?.PauseForUpdate();Close();},Log);};discovery.Start();
   RefreshWindows();UpdatePeer();
   string? restored=AutomaticUpdates.Resume();
   if(restored!=null)Shown+=(_,_)=>BeginInvoke((Action)(()=>RestoreUpdateState(restored)));
@@ -103,6 +122,21 @@ internal sealed class MainForm : ConnectorForm {
   }));
   else if(startOnLogon)Shown+=(_,_)=>BeginInvoke((Action)(()=>StartOnLogon()));
   Shown+=(_,_)=>BeginInvoke((Action)(()=>{if(updateRestored)AutomaticUpdates.Healthy();}));
+ }
+ void SessionChanged(object sender,SessionSwitchEventArgs e){
+  if(e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+   ScreenView.Access.Revoke();
+ }
+ void PowerChanged(object sender,PowerModeChangedEventArgs e){
+  if(e.Mode==PowerModes.Suspend)ScreenView.Access.Revoke();
+ }
+ void UpdateScreenStatus(){
+  if(requestingScreenView)return;
+  bool allowed=ScreenView.Access.Allowed,active=ScreenView.Access.Viewing;
+  if(!allowed&&screenView.Checked){screenView.Checked=false;return;}
+  if(active!=viewing){viewing=active;Log(active?"등록된 휴대폰에서 화면을 보고 있습니다.":"휴대폰 화면 보기 중지");}
+  screenView.ForeColor=allowed?ConnectorTheme.Accent:ConnectorTheme.Muted;
+  Text=active?"TerminalLink · 휴대폰에 화면 공유 중":allowed?"TerminalLink · 화면 보기 허용됨":"TerminalLink · 연결 프로그램";
  }
  internal static bool StartIfRegistered(Identity.Settings settings,Action startListening){
   if(string.IsNullOrWhiteSpace(settings.PeerFingerprint))return false;

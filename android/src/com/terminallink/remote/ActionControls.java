@@ -113,6 +113,12 @@ final class ActionControls extends LinearLayout {
    activity.terminal.showRequest(c);return;
   }
  }
+ boolean hasEditingWork(){
+  for(Card c:cards.values()){
+   if(c.pc.equals(activity.pin)&&!c.delivered&&(c.hasDraft()||c.waiting()))return true;
+  }
+  return false;
+ }
  boolean busy(){
   if(pending||submitting)return true;
   for(Card c:cards.values())if(c.hasDraft())return true;

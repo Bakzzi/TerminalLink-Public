@@ -128,6 +128,7 @@ final class CodexControls {
   option(options,target,"단축키 도움말   ?","/help");
   option(options,target,"대화 이어가기   /resume","/resume");
   option(options,target,"대화 압축…   /compact","/compact");
+  options.getMenu().add("마지막 답변을 다른 탭으로…").setOnMenuItemClickListener(item->{a.fleet.handoff();return true;});
   options.getMenu().add("사용량 새로고침").setOnMenuItemClickListener(item->{poll();return true;});
   options.show();
  }

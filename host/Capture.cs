@@ -28,27 +28,33 @@ internal sealed class WindowCapture : IDisposable {
  long serial,lastFrame;
  internal Frame? Latest;
  internal string? Error;
- internal WindowCapture(IntPtr hwnd) {
+ internal static IDirect3DDevice CreateDevice() {
   if(!GraphicsCaptureSession.IsSupported())throw new NotSupportedException("Windows 창 캡처를 지원하지 않습니다.");
   Marshal.ThrowExceptionForHR(D3D11CreateDevice(IntPtr.Zero,1,IntPtr.Zero,0x20,IntPtr.Zero,0,7,out var d,out _,out var ctx));
   try {
    var iid=new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
    Marshal.ThrowExceptionForHR(Marshal.QueryInterface(d,in iid,out var dxgi));
-   try {Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi,out var abi));try{device=WinRT.MarshalInterface<IDirect3DDevice>.FromAbi(abi);}finally{Marshal.Release(abi);}}
+   try {Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi,out var abi));try{return WinRT.MarshalInterface<IDirect3DDevice>.FromAbi(abi);}finally{Marshal.Release(abi);}}
    finally{Marshal.Release(dxgi);}
   } finally{Marshal.Release(ctx);Marshal.Release(d);}
+ }
+ internal static GraphicsCaptureItem CreateItem(IntPtr handle,bool monitor=false) {
   const string runtime="Windows.Graphics.Capture.GraphicsCaptureItem";
-  WindowsCreateString(runtime,runtime.Length,out var name);
+  Marshal.ThrowExceptionForHR(WindowsCreateString(runtime,runtime.Length,out var name));
   try {
    var iid=new Guid("3628e81b-3cac-4c60-b7f4-23ce0e0c3356");
    Marshal.ThrowExceptionForHR(RoGetActivationFactory(name,ref iid,out var f));
    try {
     var factory=(IItemInterop)Marshal.GetObjectForIUnknown(f);
     var itemId=new Guid("79c3f95b-31f7-4ec2-a464-632ef5d30760");
-    var abi=factory.CreateForWindow(hwnd,ref itemId);
-    try{item=WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(abi);}finally{Marshal.Release(abi);}
+    var abi=monitor?factory.CreateForMonitor(handle,ref itemId):factory.CreateForWindow(handle,ref itemId);
+    try{return WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(abi);}finally{Marshal.Release(abi);}
    } finally{Marshal.Release(f);}
   } finally{WindowsDeleteString(name);}
+ }
+ internal WindowCapture(IntPtr hwnd) {
+  device=CreateDevice();
+  try{item=CreateItem(hwnd);}catch{device.Dispose();throw;}
   pool=Direct3D11CaptureFramePool.CreateFreeThreaded(device,DirectXPixelFormat.B8G8R8A8UIntNormalized,2,item.Size);
   session=pool.CreateCaptureSession(item);session.IsCursorCaptureEnabled=true;
   item.Closed+=(_,_)=>{Error="터미널 창이 닫혔습니다.";stopped=true;Latest=null;};

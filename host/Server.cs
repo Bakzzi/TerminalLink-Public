@@ -15,6 +15,8 @@ internal sealed class RemoteServer : IDisposable {
  readonly DeliveryReservations deliveries;
  readonly System.Threading.Timer fileCleanup;readonly SharedFiles sharedFiles;
  readonly SemaphoreSlim capacity=new(4,4);
+ readonly SemaphoreSlim observers=new(2,2);
+ readonly FleetDashboard fleet;
  readonly object connectionsLock=new();
  readonly HashSet<TcpClient> clients=new();
  CancellationTokenSource? life;
@@ -30,6 +32,7 @@ internal sealed class RemoteServer : IDisposable {
   string receiptDirectory=Path.GetFullPath(identity.DirectoryPath).Equals(production,StringComparison.OrdinalIgnoreCase)&&isolatedRequests==null?
    AnswerReadStore.SharedDirectory:Path.Combine(isolatedRequests??identity.DirectoryPath,"answer-reads");
   events=new EventHub(allowed,new(receiptDirectory));requests=new(events,allowed,isolatedRequests);events.RequestObservation=requests.Observe;push=new PushDelivery(identity,events);
+  fleet=new FleetDashboard(events,allowed);
   deliveries=new(Path.Combine(identity.DirectoryPath,"delivery-reservations-v1"));
   this.sharedFiles=sharedFiles??new SharedFiles();
   fileCleanup=new System.Threading.Timer(_=>this.sharedFiles.Cleanup(),null,TimeSpan.Zero,TimeSpan.FromMinutes(1));
@@ -51,7 +54,7 @@ internal sealed class RemoteServer : IDisposable {
   WindowCapture? capture=null;
   TerminalWindow? selected=null;
   Task? frames=null;
-  object selectionLock=new(); bool textMode=false,updateMode=false,eventMode=false,chunks=false,pages=false;
+  object selectionLock=new(); bool textMode=false,updateMode=false,eventMode=false,chunks=false,pages=false,fleetMode=false;
   try{
    client.NoDelay=true;
    using var stream=new SslStream(client.GetStream(),false,(_,cert,_,_)=>identity.AcceptsCertificate(cert));
@@ -68,11 +71,15 @@ internal sealed class RemoteServer : IDisposable {
    using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(shutdown)){
     deadline.CancelAfter(TimeSpan.FromSeconds(60));
     var hello=await Protocol.ReadJson(stream,deadline.Token);
+    // A distinct opcode also makes older connectors reject this socket before
+    // they can displace a running text session or start pairing.
+    fleetMode=hello.Str("op")=="fleetHello"&&hello.Str("view")=="fleet";
+    if(!fleetMode&&(hello.Str("op")!="hello"||hello.Str("view")=="fleet"))throw new AuthenticationException("Invalid hello");
+    if(fleetMode&&!identity.IsTrusted(fingerprint))throw new AuthenticationException("등록된 기기만 조회할 수 있습니다.");
     textMode=hello.Str("view")=="text";updateMode=hello.Num("updates")==1;eventMode=textMode&&hello.Num("events")==1;
     chunks=hello.Num("conversationChunks")==1;
     pages=eventMode&&chunks&&hello.Num("historyPages")==1;
-     if(hello.Str("op")!="hello")throw new AuthenticationException("Invalid hello");
-    if(!identity.IsTrusted(fingerprint)){
+    if(!fleetMode&&!identity.IsTrusted(fingerprint)){
      string token=hello.Str("token"),name=hello.Str("name","Android");
      if(!identity.TryPairAttempt(name.Length<=80?token:"")){
       throw new AuthenticationException("등록 코드가 만료되었거나 일치하지 않습니다.");
@@ -84,9 +91,16 @@ internal sealed class RemoteServer : IDisposable {
     }
    }
    if(!identity.IsTrusted(fingerprint))throw new AuthenticationException("접속 권한이 해제되었습니다.");
+   if(fleetMode){
+    if(!observers.Wait(0))return;
+    events.OpenFleet();
+    try{await fleet.Run(stream,gate,()=>identity.IsTrusted(fingerprint),linked.Token);}
+    finally{events.CloseFleet();observers.Release();}
+    return;
+   }
    lock(connectionsLock){active?.Dispose();active=client;push.Connected(true);}
    log("휴대폰 연결됨 · "+stream.SslProtocol+" · "+stream.NegotiatedCipherSuite);
-   await Protocol.Json(stream,gate,new{type="ready",protocol=2,events=1,terminalCaptureMode=eventMode?1:0,historyPages=pages?1:0,push=push.Configured?1:0,heartbeatSeconds=45,updates=1,createTerminal=1,closeTerminal=1,replyWatch=1,requestWatch=1,requestLifecycle=1,notificationReply=1,nativeNotificationReply=1,messageSubmit=1,nativeMessageSubmit=1,messageDeliveryStatus=1,startMessage=1,imageUpload=1,remoteImageUpload=1,localImageUpload=1,remoteFileUpload=1,localFileUpload=1,fileUpload=1,sharedFiles=1,sharedUpload=1,sharedUploadStatus=1,answerReadSync=eventMode?1:0,message="인증 완료"},linked.Token);
+   await Protocol.Json(stream,gate,new{type="ready",protocol=2,events=1,fleet=1,terminalCaptureMode=eventMode?1:0,historyPages=pages?1:0,push=push.Configured?1:0,heartbeatSeconds=45,updates=1,createTerminal=1,closeTerminal=1,replyWatch=1,requestWatch=1,requestLifecycle=1,notificationReply=1,nativeNotificationReply=1,messageSubmit=1,nativeMessageSubmit=1,messageDeliveryStatus=1,startMessage=1,imageUpload=1,remoteImageUpload=1,localImageUpload=1,remoteFileUpload=1,localFileUpload=1,fileUpload=1,sharedFiles=1,sharedUpload=1,sharedUploadStatus=1,answerReadSync=eventMode?1:0,message="인증 완료"},linked.Token);
    if(textMode){await TextRemote.Run(stream,gate,identity,fingerprint,allowed,linked,updateMode,events,eventMode,push,sharedFiles,chunks,requests,deliveries,pages);return;}
    async Task WindowsList()=>await Protocol.Json(stream,gate,new{type="windows",windows=allowed().Where(Native.Valid).Select(w=>new{id=w.Handle.ToString(),title=w.Title})},linked.Token);
    await WindowsList();

@@ -97,6 +97,7 @@ final class ConnectionSettings {
    LinearLayout.LayoutParams action=new LinearLayout.LayoutParams(-1,a.dp(50));action.topMargin=a.dp(10);add(card,a.connect,action);
    heading("설정");
    LinearLayout menu=group();
+   row(menu,"전체 작업","PC 전환 · 요청과 작업 현황 · 화면 보기","fleet-board",()->a.fleet.show());divider(menu);
    row(menu,"PC 관리","연결 주소 · PC 등록","pc-management",()->showPage("pc"));divider(menu);
    alertSummary=row(menu,"알림","답변·요청 알림","notification-preferences",()->showPage("alerts"));divider(menu);
    row(menu,"빠른 설정","패널에서 연결 켜기·끄기","quick-settings",a::quickSettings);divider(menu);
@@ -112,7 +113,7 @@ final class ConnectionSettings {
    LinearLayout registration=group();row(registration,a.pin.isEmpty()?"PC 등록":"다른 PC 등록","QR 스캔 또는 등록 코드","register-pc",()->showPage("register"));
    if(!a.pin.isEmpty()){divider(registration);TextView remove=row(registration,"PC 등록 삭제","현재 저장된 PC 정보 삭제","forget-pc",a::forgetRegistration);((TextView)((LinearLayout)remove.getParent()).getChildAt(0)).setTextColor(Color.rgb(244,157,155));}
   }else if(page.equals("register")){
-   dialog.setTitle("PC 등록");help("PC 프로그램에서 표시한 QR이나 등록 코드를 사용하세요.");
+   dialog.setTitle("PC 등록");help("PC에 표시된 QR이나 등록 코드를 사용하세요. 이미 등록한 PC는 전체 작업에 남습니다.");
    LinearLayout methods=group();row(methods,"QR로 등록","PC의 QR 코드 스캔","register-qr",()->{close();a.scan();});divider(methods);
    row(methods,"등록 코드 입력","복사한 코드를 붙여넣기","register-code",()->{close();a.codeDialog();});
   }else if(page.equals("alerts")){
@@ -134,7 +135,7 @@ final class ConnectionSettings {
   if(dialog==null||!dialog.isShowing())return;
   if(state!=null){
    boolean registered=!a.pin.isEmpty();state.setText(!registered?"PC 등록 필요":a.ready?"PC 연결됨":a.wantConnected?"PC 연결 중":"연결 꺼짐");
-   String host=a.ready&&a.link!=null?a.link.host:a.address.getText().toString().trim();endpoint.setText(registered?host:"처음 한 번 PC를 등록하세요.");
+   String host=a.ready&&a.link!=null?a.link.host:a.address.getText().toString().trim();endpoint.setText(registered?(FleetController.directory(a.prefs).label(a.pin).equals(host)?host:FleetController.directory(a.prefs).label(a.pin)+" · "+host):"처음 한 번 PC를 등록하세요.");
    a.deviceLabel.setVisibility(a.pairToken.isEmpty()?View.GONE:View.VISIBLE);
    a.connect.setText(!registered?"PC 등록":a.wantConnected?"연결 끊기":"연결");
    a.connect.setTextSize(14);a.connect.setTextColor(a.wantConnected?a.FG:a.BG);TransferViews.round(a.connect,a.wantConnected?Color.rgb(44,59,78):ACCENT,20);

@@ -31,12 +31,14 @@ public class PopupJvm {
   check(c.pending&&c.getChildCount()==1&&first.question.text.equals(request.optString("title"))&&
    first.choices.getChildCount()==3&&first.confirm.getVisibility()==View.GONE&&a.sent.isEmpty(),
    "Question and choices are inline without preselection, popup or input: "+source);
+  check(!c.hasEditingWork()&&c.busy(),"A pending question alone permits PC switching but defers updates");
   c.open.performClick();check(a.terminal.shown==first&&a.sent.isEmpty(),"Jumping to an inline question does not submit it");
   first.choices.getChildAt(0).performClick();
   JSONObject command=a.sent.get(0);
   check(writes(a)==1&&command.optString("id").equals(a.selectedId)&&command.optString("thread").equals("thread-"+source)&&
    command.optString("requestKey").equals("reply:0")&&command.optInt("choice")==0&&command.optString("text").isEmpty(),
    "One tap on the first option sends exactly the guarded request");
+  check(c.hasEditingWork(),"An answer awaiting delivery keeps its PC");
   first.choose(1);first.confirm();frame(a,q,"redraw");
   check(writes(a)==1&&a.sent.get(1).optString("op").equals("requestStatus")&&first.waiting()&&c.busy(),
    "Repeated taps can only query delivery of the same operation");
@@ -56,6 +58,7 @@ public class PopupJvm {
    check(first.waiting()&&first.ended&&!first.detail.text.contains("종료된"),"An empty list alone does not establish delivery");
   }
   c.result(obj("request",firstReceipt?"canonical":original,"ok",true,"delivery","Accepted"));
+  check(!c.hasEditingWork(),"A confirmed answer permits switching PC");
   check(!c.pending&&!c.submitting&&c.getChildCount()==0&&a.link.acknowledged==1&&!c.busy(),
    "Accepted receipt retires only the matching card and notification without waiting for a final");
   frame(a,accepted,QUEUE);frame(a,q,QUEUE);c.openRequest();
@@ -79,6 +82,7 @@ public class PopupJvm {
   first.choose(2);String draft="여러 줄 한글 😀\n"+"내용 ".repeat(500);first.answer.setText(draft);
   check(first.typing()&&a.focused==first.answer&&first.confirm.getVisibility()==View.VISIBLE&&a.sent.isEmpty(),
    "Direct input focuses its editor and never auto-submits");
+  check(c.hasEditingWork(),"A typed draft keeps its PC");
   second.choose(2);second.answer.setText("other answer");
   int textWrites=first.question.textWrites,answerWrites=first.answer.textWrites;
   frame(a,chat(source,two,one),"working");

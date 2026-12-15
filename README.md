@@ -6,6 +6,8 @@ TerminalLink는 **Windows Terminal에서 진행 중인 작업을 PC와 Android�
 
 TerminalLink가 AI를 실행하거나 대신 제공하는 것은 아닙니다. Windows Terminal 안에서 직접 실행한 Codex 등 기존 프로그램에 연결합니다. Codex 대화 원본을 식별할 수 있으면 질문과 답변을 대화 형태로 보여 줍니다.
 
+**개발 브랜치** · [여러 PC의 작업과 화면 보기](docs/MULTI-PC.md)에서 PC 추가, 작업 전환, 답변 전달과 화면 공유 방법을 확인하세요. 이 기능은 `feature/multi-pc`의 Android 앱과 PC 연결 프로그램을 함께 빌드하면 사용할 수 있습니다.
+
 등록된 SSH 원격 계정에서도 휴대폰으로 올린 파일을 보거나 결과물을 보낼 수 있습니다. 사용하려면 [양방향 파일함 설정](desktop/filebox/README.md)을 확인하세요.
 
 ## 무엇을 할 수 있나요?

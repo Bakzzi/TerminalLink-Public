@@ -215,3 +215,20 @@
 /desktop/**/Portfolio*.cs
 /android/src/com/terminallink/remote/Portfolio*.java
 /tools/test-portfolio-link.ps1
+
+# Multi-PC synthetic checks only
+!/tests/fleet-host/
+!/tests/fleet-host/Fixture.csproj
+!/tests/fleet-host/Program.cs
+!/tests/fleet-board/
+!/tests/fleet-board/check.ps1
+!/tests/fleet-board/FleetBoardJvm.java
+!/tests/screen-view/
+!/tests/screen-view/Fixture.csproj
+!/tests/screen-view/Program.cs
+!/tests/screen-view/ScreenViewJvm.java
+!/tests/screen-view/check.ps1
+!/tests/screen-view/README.md
+!/tests/multi-pc/
+!/tests/multi-pc/MultiPcJvm.java
+!/tests/multi-pc/check.ps1

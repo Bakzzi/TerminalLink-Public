@@ -25,6 +25,29 @@ public final class LinkService extends Service {
  EventStream events;boolean eventMode,pushReady,pushRegistering,parked,parking;Intent pendingReply;Runnable parkTask,parkTimeout,replyConnectTimeout;
  ReplyCursor cursor;JSONObject readyMessage,windowsMessage,lastFrame;boolean enabled,ready,supportsWatch;
  String pendingCreate="",pendingClose="";
+ String fleetTarget="";
+ // Preserve host-specific cursors across explicit switches, but always request a fresh event snapshot.
+ void savePc(String pc){
+  if(pc.isEmpty()||!FleetController.directory(prefs).entries.containsKey(pc))return;
+  state.edit().putString("fleet-state:"+pc,MainActivity.obj("selected",selectedId,"cursors",cursor.save(),
+   "completed",requestCompletions.save()).toString()).apply();
+ }
+ void loadPc(String pc){
+  try{
+   JSONObject saved=new JSONObject(state.getString("fleet-state:"+pc,"{}"));
+   selectedId=saved.optString("selected");cursor=new ReplyCursor(saved.optString("cursors","{}"));
+   requestCompletions=new RequestCompletions(saved.optString("completed","{}"));
+  }catch(JSONException ignored){}
+ }
+ void forgetPc(String pc){
+  state.edit().remove("fleet-state:"+pc).apply();
+  if(!enabled&&pc.equals(pin)){
+   pin=host=token=selectedId=fleetTarget="";
+   cursor=new ReplyCursor("{}");requests=new RequestTracker("{}");requestCompletions=new RequestCompletions("{}");
+   requestDetails.clear();state.edit().remove("pin").remove("port").remove("host").remove("event-epoch").remove("event-sequence").apply();save();
+   events=new EventStream(this);
+  }
+ }
  boolean terminalCapture=true;
  String host="",pin="",token="",selectedId="";int port=49443,retries=0;Runnable retry;
  final class LocalBinder extends Binder {LinkService get(){return LinkService.this;}}
@@ -79,9 +102,10 @@ public final class LinkService extends Service {
   if(connecting){
    String nextPin=intent.getStringExtra("pin");if(nextPin==null)nextPin="";
    String oldPin=state.getString("pin","");
-   if(!oldPin.equals(nextPin)){messageSend.fail("등록된 PC가 바뀌었습니다. 전송 여부를 확인하세요.");sentMessages.clear();state.edit().putBoolean("push-confirmed",false).remove("event-epoch").remove("event-sequence").apply();events=new EventStream(this);watched.clear();conversations.clear();selection.reset();requestDetails.clear();requests=new RequestTracker("{}");requestCompletions=new RequestCompletions("{}");state.edit().remove("completed-requests").apply();getSystemService(NotificationManager.class).cancelAll();cursor=new ReplyCursor("{}");selectedId="";lastFrame=null;}
+   fleetTarget=intent.getStringExtra("fleet-target");if(fleetTarget==null)fleetTarget="";
+   if(!oldPin.equals(nextPin)){savePc(oldPin);messageSend.fail("등록된 PC가 바뀌었습니다. 전송 여부를 확인하세요.");sentMessages.clear();state.edit().putBoolean("push-confirmed",false).remove("event-epoch").remove("event-sequence").apply();events=new EventStream(this);watched.clear();conversations.clear();selection.reset();requestDetails.clear();requests=new RequestTracker("{}");requestCompletions=new RequestCompletions("{}");state.edit().remove("completed-requests").apply();getSystemService(NotificationManager.class).cancelAll();cursor=new ReplyCursor("{}");selectedId="";lastFrame=null;}
    host=intent.getStringExtra("host");port=intent.getIntExtra("port",49443);pin=nextPin;token=intent.getStringExtra("token");if(token==null)token="";
-   if(!oldPin.equals(pin))messageSend.forPc(pin);
+   if(!oldPin.equals(pin)){loadPc(pin);messageSend.forPc(pin);}
    state.edit().putBoolean("enabled",true).putString("host",host).putInt("port",port).putString("pin",pin).apply();save();
   }else{host=state.getString("host","");port=state.getInt("port",49443);pin=state.getString("pin","");token="";}
   connect();return START_STICKY;
@@ -130,7 +154,7 @@ public final class LinkService extends Service {
   }
   if(type.equals("ready")){
     ready=true;selection.reset();lastFrame=null;pendingHistory=null;historyBase=null;historySession="";ConnectionTile.refresh();retries=0;token="";readyMessage=j;answerReads.ready(j.optInt("answerReadSync")==1);updates.connected(j.optInt("updates")==1);eventMode=j.optInt("events")==1;viewState();supportsWatch=j.optInt("replyWatch")==1;
-   prefs.edit().putString("host",host).putInt("port",port).putString("pin",pin).apply();
+   FleetController.verified(prefs,pin,host,port,j.optInt("fleet")==1);
    messageSend.check();
    PushClient.register(this);
    replies.recover();
@@ -142,6 +166,11 @@ public final class LinkService extends Service {
    HashSet<String> allowed=new HashSet<>();for(int i=0;i<windows.length();i++)allowed.add(windows.optJSONObject(i).optString("id"));
    String desired=j.optString("selectId",selectedId);if(desired.isEmpty()||desired.equals("null"))desired=selectedId;
    boolean choose=windows.length()>0&&desired.isEmpty()&&(j.optBoolean("chooseTab")||windowsMessage!=null&&windowsMessage.optBoolean("chooseTab"));
+   if(!fleetTarget.isEmpty()){
+    desired=FleetWatch.resolve(windows,fleetTarget);fleetTarget="";
+    choose=desired.isEmpty();
+    if(choose)try{j.put("fleetMissing",true);}catch(JSONException ignored){}
+   }
    if(!allowed.contains(desired))desired=windows.length()>0&&!choose?windows.optJSONObject(0).optString("id"):"";
    chooseView(desired,j.optBoolean("selectionTokens"));selectedId=desired;
    try{j.put("selectId",selectedId);j.put("chooseTab",choose);}catch(Exception ignored){}windowsMessage=j;
