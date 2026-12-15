@@ -13,4 +13,10 @@
     <PackageReference Include="SSH.NET" Version="2026.0.0" />
     <PackageReference Include="QRCoder" Version="1.6.0" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(TerminalLinkBeta)'=='true'">
+    <DefineConstants>$(DefineConstants);TERMINALLINK_BETA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TerminalLinkBeta)'=='true'">
+    <Compile Remove="../../host/AutomaticUpdates.cs" />
+  </ItemGroup>
 </Project>

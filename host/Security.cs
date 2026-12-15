@@ -3,7 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 namespace TerminalLink;
 internal sealed class Identity : IDisposable {
- internal sealed record Settings { public bool AutoShareTerminals{get;set;}  public string? PeerFingerprint{get;set;} public string? PeerName{get;set;} public int Port{get;set;}=49443; public string Endpoint{get;set;}=""; }
+ internal sealed record Settings { public bool AutoShareTerminals{get;set;}  public string? PeerFingerprint{get;set;} public string? PeerName{get;set;} public int Port{get;set;}=ConnectorBuild.DefaultPort; public string Endpoint{get;set;}=""; }
  readonly string directory;
  internal string DirectoryPath=>directory;
  volatile Settings config;
@@ -17,7 +17,7 @@ internal sealed class Identity : IDisposable {
  readonly object sync=new();
  internal Identity(string? folder=null,Func<DateTime>? clock=null) {
   now=clock??(()=>DateTime.UtcNow);
-  directory=folder??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TerminalLink");
+  directory=folder??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),ConnectorBuild.DataFolder);
   Directory.CreateDirectory(directory);
   var path=Path.Combine(directory,"settings.json");
   config=File.Exists(path)?JsonSerializer.Deserialize<Settings>(File.ReadAllText(path))??new():new();
@@ -59,7 +59,7 @@ internal sealed class Identity : IDisposable {
    var json=JsonSerializer.SerializeToUtf8Bytes(new{v=1,host=endpoint,port,pin=Fingerprint,token});
    Commit(config with{Endpoint=endpoint,Port=port});
    pairToken=token;pairUntil=now().AddMinutes(5);pairFailures=0;
-   return "tr1:"+Convert.ToBase64String(json).TrimEnd('=').Replace('+','-').Replace('/','_');
+   return (ConnectorBuild.Production?"tr1:":"tb1:")+Convert.ToBase64String(json).TrimEnd('=').Replace('+','-').Replace('/','_');
   }
  }
  internal bool AcceptsCertificate(X509Certificate? cert) {

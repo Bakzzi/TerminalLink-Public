@@ -87,7 +87,9 @@ internal static class Program {
  }
 
  static string PairToken(Identity id,int port){
-  string code=id.OpenPairing("127.0.0.1",port)[4..].Replace('-','+').Replace('_','/');
+  string encoded=id.OpenPairing("127.0.0.1",port);
+  Check(encoded.StartsWith(ConnectorBuild.Production?"tr1:":"tb1:",StringComparison.Ordinal),"QR channel identifies the correct application");
+  string code=encoded[4..].Replace('-','+').Replace('_','/');
   using var document=JsonDocument.Parse(Convert.FromBase64String(code.PadRight((code.Length+3)/4*4,'=')));
   return document.RootElement.Str("token");
  }

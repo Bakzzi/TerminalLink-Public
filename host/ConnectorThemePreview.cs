@@ -14,7 +14,7 @@ internal static class ConnectorThemePreview {
    main.MaximizeAction.PerformClick();Application.DoEvents();Check(main.WindowState==FormWindowState.Normal,"caption restores the same window");
    main.MinimizeAction.PerformClick();Application.DoEvents();Check(main.WindowState==FormWindowState.Minimized,"caption minimize works");main.Close();
   }
-  using(var qr=MainForm.PairingDialog("THEME-PREVIEW-ONLY-NOT-A-REGISTRATION-CODE",49443)){Prepare(qr);qr.Show();Snapshot(qr,"connector-pairing");qr.Close();}
+  using(var qr=MainForm.PairingDialog("THEME-PREVIEW-ONLY-NOT-A-REGISTRATION-CODE",ConnectorBuild.DefaultPort)){Prepare(qr);qr.Show();Snapshot(qr,"connector-pairing");qr.Close();}
   DialogResult Run(Action<ConnectorDialog> action){
    using var dialog=new ConnectorDialog("휴대폰 등록","이 휴대폰을 등록할까요?\n\n이름: 내 휴대폰\n기기 인증서: 미리보기용 예시\n\n휴대폰에 표시된 값과 비교하세요.",true,"휴대폰 등록");Prepare(dialog);
    Exception? error=null;dialog.Shown+=(_,_)=>dialog.BeginInvoke((Action)(()=>{try{action(dialog);}catch(Exception e){error=e;dialog.Close();}}));var result=dialog.ShowDialog();if(error!=null)throw error;return result;

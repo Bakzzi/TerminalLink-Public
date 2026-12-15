@@ -2,6 +2,7 @@ from pathlib import Path
 import sys,subprocess,shutil
 r=Path(sys.argv[1]);out=Path(sys.argv[2]);out.mkdir(parents=True,exist_ok=True)
 subprocess.run([sys.executable,str(r/'tests/release-fixtures/tab-notice-images/extract.py'),str(r),str(out)],check=True)
+(out/'BuildConfig.java').write_text('package com.terminallink.remote; final class BuildConfig {static final int DEFAULT_PORT=49443;}',encoding='utf8')
 # Replace only operating-system surfaces. All reply methods are the production source.
 for name in ['NotificationReplies','NotificationReplyAccess','EventStream','PushRevocations']:
  shutil.copyfile(r/f'android/src/com/terminallink/remote/{name}.java',out/f'{name}.java')

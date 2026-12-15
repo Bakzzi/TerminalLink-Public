@@ -23,10 +23,10 @@ internal sealed class PushDelivery : IDisposable {
  long challengeUntil,tokenUntil;
  bool connected;
  void Status(string status){try{File.WriteAllText(Path.Combine(identity.DirectoryPath,"push-status.json"),JsonSerializer.Serialize(new{time=DateTimeOffset.UtcNow,status}));}catch{}}
- internal bool Configured=>File.Exists(credential);
+ internal bool Configured=>ConnectorBuild.Production&&File.Exists(credential);
  internal PushDelivery(Identity identity,EventHub hub){
   this.identity=identity;this.hub=hub;file=Path.Combine(identity.DirectoryPath,"push-device.dpapi");credential=Path.Combine(identity.DirectoryPath,"push-service-account.dpapi");
-  try{if(File.Exists(file))device=JsonSerializer.Deserialize<Registration>(ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser));}catch{}
+  try{if(ConnectorBuild.Production&&File.Exists(file))device=JsonSerializer.Deserialize<Registration>(ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser));}catch{}
   hub.Notification=OnEvent;hub.ReadNotification=OnRead;hub.Monitor=()=>device is {Confirmed:true}&&identity.IsTrusted(device.Peer);worker=Task.Run(Work);
  }
  internal void Connected(bool active){lock(sync)connected=active;}

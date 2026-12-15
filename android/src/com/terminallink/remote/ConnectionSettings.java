@@ -22,7 +22,7 @@ final class ConnectionSettings {
   this.a=a;
   a.address=a.input("PC 주소",a.prefs.getString("host",""));
   a.address.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-  a.port=a.input("포트",String.valueOf(a.prefs.getInt("port",49443)));
+  a.port=a.input("포트",String.valueOf(a.prefs.getInt("port",BuildConfig.DEFAULT_PORT)));
   a.port.setInputType(InputType.TYPE_CLASS_NUMBER);
   a.deviceLabel=a.label(a.pin.isEmpty()?"등록된 PC 없음":"등록된 PC · 자동 인증",12,a.MUTED);
   a.connect=a.button("연결",v->{
@@ -101,7 +101,8 @@ final class ConnectionSettings {
    row(menu,"PC 관리","연결 주소 · PC 등록","pc-management",()->showPage("pc"));divider(menu);
    alertSummary=row(menu,"알림","답변·요청 알림","notification-preferences",()->showPage("alerts"));divider(menu);
    row(menu,"빠른 설정","패널에서 연결 켜기·끄기","quick-settings",a::quickSettings);divider(menu);
-   row(menu,"업데이트 확인","현재 버전 "+version(),"app-update-check",()->{a.updates.check();if(a.ready&&a.updates.supported)close();});
+   if(BuildConfig.BETA)help(BuildConfig.APP_LABEL+" · "+version());
+   else row(menu,"업데이트 확인","현재 버전 "+version(),"app-update-check",()->{a.updates.check();if(a.ready&&a.updates.supported)close();});
   }else if(page.equals("pc")){
    dialog.setTitle("PC 관리");heading("연결 주소");a.address.setEnabled(!a.wantConnected);a.port.setEnabled(!a.wantConnected);
    LinearLayout inputs=group();inputs.setPadding(a.dp(12),a.dp(8),a.dp(12),a.dp(8));
@@ -125,7 +126,7 @@ final class ConnectionSettings {
    row(system,"앱 알림 설정","알림 권한 · 소리 · 진동","system-notifications",()->a.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,a.getPackageName())));divider(system);
    row(system,"백그라운드 사용","알림이 늦을 때 배터리 설정 확인","battery-settings",()->a.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
   }else if(page.equals("quick")){
-   dialog.setTitle("빠른 설정");help("와이파이·블루투스가 있는 패널에 TerminalLink 버튼을 추가하세요.");
+   dialog.setTitle("빠른 설정");help("와이파이·블루투스가 있는 패널에 "+BuildConfig.APP_LABEL+" 버튼을 추가하세요.");
    LinearLayout card=group();card.setPadding(a.dp(16),a.dp(12),a.dp(16),a.dp(12));
    card.addView(a.label("누르면 연결 켜기·끄기",16,a.FG));card.addView(a.label("꺼짐 · 연결 중 · 연결됨 표시\n길게 누르면 앱 열기",13,a.MUTED));
    primary("빠른 설정에 추가","add-quick-tile",a::addQuickTile);

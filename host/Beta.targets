@@ -1,0 +1,36 @@
+<Project>
+  <!-- Desktop pins or compiles these sources directly. Substitute only the connector
+       data folder in private intermediate copies. Fail if an input drifts. -->
+  <ItemGroup>
+    <BetaSource Include="FileUploads.cs;ImageUploads.cs;SharedFiles.cs;LocalDaemonFeed.cs;RemoteCodexFeed.cs" />
+    <Compile Remove="@(BetaSource);AutomaticUpdates.cs" />
+  </ItemGroup>
+  <UsingTask TaskName="GenerateBetaPaths" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Sources ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Directory.CreateDirectory(Destination);
+        foreach (var source in Sources) {
+          string path = source.GetMetadata("FullPath");
+          string original = File.ReadAllText(path);
+          string updated = original.Replace("Environment.SpecialFolder.LocalApplicationData),\"TerminalLink\",",
+                                            "Environment.SpecialFolder.LocalApplicationData),ConnectorBuild.DataFolder,");
+          if (updated == original || updated.Contains("\"TerminalLink\""))
+            throw new InvalidDataException("Review Beta data isolation in " + path);
+          string target = Path.Combine(Destination, Path.GetFileName(path));
+          if (!File.Exists(target) || File.ReadAllText(target) != updated) File.WriteAllText(target, updated);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="GenerateBetaSources" BeforeTargets="CoreCompile">
+    <GenerateBetaPaths Sources="@(BetaSource)" Destination="$(IntermediateOutputPath)beta-src" />
+    <ItemGroup>
+      <Compile Include="@(BetaSource->'$(IntermediateOutputPath)beta-src/%(Filename).cs')" />
+    </ItemGroup>
+  </Target>
+</Project>

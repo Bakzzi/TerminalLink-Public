@@ -1,0 +1,8 @@
+<Project>
+  <!-- Isolate restore outputs before SDK item discovery. -->
+  <PropertyGroup Condition="'$(TerminalLinkBeta)'=='true'">
+    <BaseIntermediateOutputPath>obj/beta/</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin/beta/</BaseOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;bin/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

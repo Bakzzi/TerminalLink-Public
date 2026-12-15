@@ -31,7 +31,7 @@ internal static class Program {
   // The login shortcut and Desktop may start the same installed connector together.
   bool first=true;
   using var user=AutomaticUpdates.Installed?System.Security.Principal.WindowsIdentity.GetCurrent():null;
-  using var instance=user==null?null:new Mutex(true,@"Local\TerminalLink.PC."+user.User!.Value,out first);
+  using var instance=user==null?null:new Mutex(true,@"Local\"+ConnectorBuild.DataFolder+".PC."+user.User!.Value,out first);
   if(!first)return;
   try{Application.Run(new MainForm(args));}
   finally{instance?.ReleaseMutex();}

@@ -31,7 +31,7 @@ final class PushRevocations {
  static SharedPreferences prefs(Context c){return c.getSharedPreferences("push-state",Context.MODE_PRIVATE);}
 
  static boolean enqueue(Context c,SharedPreferences state){
-  Work next=new Work(UUID.randomUUID().toString(),state.getString("host",""),state.getInt("port",49443),state.getString("pin",""),
+  Work next=new Work(UUID.randomUUID().toString(),state.getString("host",""),state.getInt("port",BuildConfig.DEFAULT_PORT),state.getString("pin",""),
    System.currentTimeMillis()+LIFETIME_MS,0);
   if(!next.valid())return false;
   List<Work> all=load(c);all.removeIf(w->w.pin.equals(next.pin));all.add(next);

@@ -2,6 +2,28 @@
 
 집과 작업실에 각각 Windows Terminal을 열어 두고, 휴대폰에서 답변이 필요한 작업부터 확인할 수 있습니다. 이 기능을 시험하려면 PC 연결 프로그램과 Android 앱을 모두 `feature/multi-pc`에서 빌드하세요. [빌드 안내](BUILD.md)를 참고하세요. 기존 Desktop이나 실행 중인 터미널을 종료할 필요는 없습니다.
 
+## 정식판과 함께 시험하기
+
+같은 브랜치의 PC와 Android 베타를 함께 사용하세요. Windows PowerShell에서 다음 순서로 빌드하고 검사합니다.
+
+```powershell
+python desktop/check-boundary.py
+./tools/build-pc.ps1 -Beta
+./tools/build-android.ps1 -Beta
+./tools/test-beta.ps1
+```
+
+1. PC에서 `dist/Beta/Windows/TerminalLink-Beta.exe`를 엽니다. 공유할 Windows Terminal을 선택하고 휴대폰에서 접근 가능한 PC 주소와 TCP 포트 49444를 확인한 다음 **연결 대기 시작**을 누릅니다.
+2. 휴대폰에 `dist/Beta/Android/TerminalLink-Beta-<버전>.apk`를 설치합니다. 기존 TerminalLink를 삭제할 필요가 없습니다.
+3. PC의 **TerminalLink Beta → 휴대폰 등록 · QR**을 누릅니다. 휴대폰의 **TerminalLink Beta → PC ▾ → + PC → QR로 등록**에서 스캔하고 PC의 등록 요청을 확인하세요. 베타 등록 코드는 `tb1:`로 시작합니다. 정식판의 QR은 베타에 등록되지 않습니다.
+4. 두 번째 PC에서도 베타 연결 프로그램으로 같은 절차를 반복하면 한 휴대폰에서 전환할 수 있습니다. 화면 공유가 필요할 때만 해당 PC에서 허용하세요.
+
+베타의 연결 설정과 파일함은 `%LOCALAPPDATA%\TerminalLinkBeta`에 따로 보관합니다. 기존 파일함은 정식 앱에서 확인하세요. 두 앱에서 같은 실제 터미널을 공유하면 입력과 작업 결과는 양쪽에 반영됩니다. 같은 명령을 양쪽에서 반복해 보내지 마세요.
+
+테스트를 마치면 PC 베타를 닫고 휴대폰에서 **TerminalLink Beta**만 제거하세요. PC 베타 파일과 바로가기를 삭제해도 정식판은 그대로 쓸 수 있습니다. 베타 전용 저장 폴더를 지우면 그 안의 파일과 휴대폰 등록도 사라집니다.
+
+베타는 정식 자동 업데이트와 백그라운드 푸시를 사용하지 않습니다. 베타를 다시 빌드할 때는 기존 설치본을 업데이트할 수 있도록 `signing/beta`의 서명 키를 안전하게 보관하세요.
+
 ## PC 추가와 전환
 
 1. 각 PC의 연결 프로그램에서 공유할 Windows Terminal을 정하고 연결 대기를 시작합니다. 휴대폰에서 접속할 수 있는 주소가 필요합니다.

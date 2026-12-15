@@ -14,7 +14,7 @@ final class UpdateApk {
   Offer(JSONObject j)throws Exception{
    packageName=j.getString("packageName");versionName=j.getString("versionName");sha256=j.getString("sha256");notes=j.optString("notes","");
    versionCode=j.getLong("versionCode");size=j.getLong("size");
-   if(!packageName.equals("com.terminallink.remote")||versionCode<1||versionCode>Integer.MAX_VALUE||!versionName.matches("\\d+\\.\\d+\\.\\d+")||!sha256.matches("[A-F0-9]{64}")||size<1||size>MAX_SIZE||notes.length()>1500)throw new IOException("잘못된 업데이트 정보");
+   if(!packageName.equals(BuildConfig.APPLICATION_ID)||versionCode<1||versionCode>Integer.MAX_VALUE||!versionName.matches("\\d+\\.\\d+\\.\\d+")||!sha256.matches("[A-F0-9]{64}")||size<1||size>MAX_SIZE||notes.length()>1500)throw new IOException("잘못된 업데이트 정보");
   }
   JSONObject json(){return MainActivity.obj("packageName",packageName,"versionName",versionName,"versionCode",versionCode,"size",size,"sha256",sha256,"notes",notes);}
  }

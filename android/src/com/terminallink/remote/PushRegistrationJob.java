@@ -44,7 +44,7 @@ public final class PushRegistrationJob extends JobService {
   job=p;current=this;revocation=target;pin=target==null?state.getString("pin",""):target.pin;
   String expectedPin=pin;
   String host=target==null?state.getString("host",""):target.host;
-  int port=target==null?state.getInt("port",49443):target.port;
+  int port=target==null?state.getInt("port",BuildConfig.DEFAULT_PORT):target.port;
   final SecureClient[] expected=new SecureClient[1];
   expected[0]=new SecureClient(host,port,expectedPin,"",new SecureClient.Listener(){
    public void frame(byte[] b){}

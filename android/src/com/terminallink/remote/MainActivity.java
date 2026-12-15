@@ -76,7 +76,7 @@ public final class MainActivity extends Activity {
    if(small!=compact){compact=small;applyChrome();}
    return insets;
   });
-  header=row();title=label("TerminalLink",18,FG);title.setTypeface(null,Typeface.BOLD);title.setSingleLine(true);
+  header=row();title=label(BuildConfig.APP_LABEL,18,FG);title.setTypeface(null,Typeface.BOLD);title.setSingleLine(true);
   title.setPadding(dp(5),0,0,0);header.addView(title,new LinearLayout.LayoutParams(0,dp(34),1));root.addView(header);
   status=label("PC에서 터미널을 선택하고 연결 대기를 시작하세요.",12,MUTED);root.addView(status);
   updates=new AppUpdates(this);root.addView(updates.banner);connectionSettings=new ConnectionSettings(this);
@@ -401,15 +401,15 @@ public final class MainActivity extends Activity {
   if(Build.VERSION.SDK_INT>=33){
    try{
     getSystemService(StatusBarManager.class).requestAddTileService(new ComponentName(this,ConnectionTile.class),
-     "TerminalLink",ConnectionTile.icon(this),getMainExecutor(),result->{
+     BuildConfig.APP_LABEL,ConnectionTile.icon(this),getMainExecutor(),result->{
       if(result==StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED||result==StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED)
-       setStatus("빠른 설정에서 TerminalLink 버튼을 눌러 연결을 켜고 끌 수 있습니다.");
-      else setStatus("빠른 설정의 편집에서 TerminalLink 버튼을 추가할 수 있습니다.");
+       setStatus("빠른 설정에서 "+BuildConfig.APP_LABEL+" 버튼을 눌러 연결을 켜고 끌 수 있습니다.");
+      else setStatus("빠른 설정의 편집에서 "+BuildConfig.APP_LABEL+" 버튼을 추가할 수 있습니다.");
      });return;
    }catch(RuntimeException ignored){}
   }
   TransferViews.show(this,new AlertDialog.Builder(this).setTitle("빠른 설정에 추가")
-   .setMessage("화면 위에서 빠른 설정을 펼친 뒤 편집(연필) → TerminalLink 버튼을 찾아 원하는 위치로 옮기세요.")
+   .setMessage("화면 위에서 빠른 설정을 펼친 뒤 편집(연필) → "+BuildConfig.APP_LABEL+" 버튼을 찾아 원하는 위치로 옮기세요.")
    .setPositiveButton("확인",null),false);
  }
  void connectionNotificationSettings(){
@@ -465,7 +465,7 @@ public final class MainActivity extends Activity {
    if(closingRequest.isEmpty())closingId="";
   }
   if(type.equals("connecting")){codex.reset();if(remoteFiles!=null)remoteFiles.disconnected();ready=false;updateCreateButton();setStatus("PC에 연결하고 있습니다…");return;}
-  if(type.equals("ready")){if(j.optInt("protocol")<2){wantConnected=false;terminal.clear("텍스트 연결에는 PC 프로그램 1.2.0 이상이 필요합니다.");setStatus("PC 프로그램 업데이트 필요");return;}ready=true;remoteFiles.uploadSupported=j.optInt("sharedUpload")==1;remoteFiles.connected(j.optInt("sharedFiles")==1);attachments.supported=j.optInt("imageUpload")==1;attachments.filesSupported=j.optInt("fileUpload")==1;attachments.remoteSupported=j.optInt("remoteImageUpload")==1;attachments.localSupported=j.optInt("localImageUpload")==1;attachments.remoteFilesSupported=j.optInt("remoteFileUpload")==1;attachments.localFilesSupported=j.optInt("localFileUpload")==1;canCreateTerminal=j.optInt("createTerminal")==1;canCloseTerminal=j.optInt("closeTerminal")==1;updateCreateButton();updates.connected(j.optInt("updates")==1);if(getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE)full(true);if(!pairToken.isEmpty())connectionSettings.close();pairToken="";fleet.connected();deviceLabel.setText("등록된 PC · 기기 인증 완료");setStatus("연결됨 · 터미널 선택");if(resumed&&(prefs.getBoolean("answer-notifications",true)||prefs.getBoolean("request-notifications",true)))ui.postDelayed(()->{if(resumed)notificationPermission();},500);}
+  if(type.equals("ready")){if(j.optInt("protocol")<2){wantConnected=false;terminal.clear("텍스트 연결에는 PC 프로그램 1.2.0 이상이 필요합니다.");setStatus("PC 프로그램 업데이트 필요");return;}ready=true;remoteFiles.uploadSupported=j.optInt("sharedUpload")==1;remoteFiles.connected(j.optInt("sharedFiles")==1);attachments.supported=j.optInt("imageUpload")==1;attachments.filesSupported=j.optInt("fileUpload")==1;attachments.remoteSupported=j.optInt("remoteImageUpload")==1;attachments.localSupported=j.optInt("localImageUpload")==1;attachments.remoteFilesSupported=j.optInt("remoteFileUpload")==1;attachments.localFilesSupported=j.optInt("localFileUpload")==1;canCreateTerminal=j.optInt("createTerminal")==1;canCloseTerminal=j.optInt("closeTerminal")==1;updateCreateButton();updates.connected(!BuildConfig.BETA&&j.optInt("updates")==1);if(getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE)full(true);if(!pairToken.isEmpty())connectionSettings.close();pairToken="";fleet.connected();deviceLabel.setText("등록된 PC · 기기 인증 완료");setStatus("연결됨 · 터미널 선택");if(resumed&&(prefs.getBoolean("answer-notifications",true)||prefs.getBoolean("request-notifications",true)))ui.postDelayed(()->{if(resumed)notificationPermission();},500);}
   else if(type.equals("windows")){
    JSONArray arr=j.optJSONArray("windows");if(arr==null)return;
    catalogReady=true;canOpenFirst=arr.length()==0&&canCreateTerminal&&j.optBoolean("firstWindow",false);
@@ -516,12 +516,15 @@ public final class MainActivity extends Activity {
 @Override public void onBackPressed(){if(fullscreen){full(false);return;}super.onBackPressed();}
 void disconnect(){if(attachments!=null)attachments.disconnected();if(remoteFiles!=null)remoteFiles.disconnected();wantConnected=false;if(link!=null)link.disconnect();client=null;ready=false;creatingRequest="";closingRequest="";closingId="";dismissTerminalDialog();updateCreateButton();if(updates!=null)updates.disconnected();connect.setText("연결");terminal.clear("연결되지 않음");setStatus("연결되지 않음");}
  void forgetRegistration(){TransferViews.show(this,new AlertDialog.Builder(this).setTitle("PC 등록을 삭제할까요?").setMessage("선택한 PC 등록만 이 휴대폰에서 삭제합니다. 다른 PC 등록은 유지됩니다.").setPositiveButton("삭제",(d,w)->{if(!fleet.canLeave())return;String removed=pin;
-   fleet.changePc("");fleet.forget(removed);fleet.updateLabel();pairToken="";address.setText("");port.setText("49443");deviceLabel.setText("등록된 PC 없음");connectionSettings.show();}).setNegativeButton("취소",null),true);}
- void codeDialog(){EditText e=input("tr1: 로 시작하는 등록 코드","");e.setSingleLine(false);TransferViews.show(this,new AlertDialog.Builder(this).setTitle("PC 등록 코드").setView(e).setPositiveButton("등록",(d,w)->pair(e.getText().toString().trim())).setNegativeButton("취소",null),false);}
+   fleet.changePc("");fleet.forget(removed);fleet.updateLabel();pairToken="";address.setText("");port.setText(String.valueOf(BuildConfig.DEFAULT_PORT));deviceLabel.setText("등록된 PC 없음");connectionSettings.show();}).setNegativeButton("취소",null),true);}
+ void codeDialog(){EditText e=input(BuildConfig.PAIR_PREFIX+" 로 시작하는 등록 코드","");e.setSingleLine(false);TransferViews.show(this,new AlertDialog.Builder(this).setTitle("PC 등록 코드").setView(e).setPositiveButton("등록",(d,w)->pair(e.getText().toString().trim())).setNegativeButton("취소",null),false);}
  void pair(String code){
   try{
-   if(!code.startsWith("tr1:")||code.length()>4096)throw new Exception();
-   byte[] bytes=android.util.Base64.decode(code.substring(4),android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP);
+   if(!code.startsWith(BuildConfig.PAIR_PREFIX)){
+    Toast.makeText(this,BuildConfig.APP_LABEL+" PC 연결 프로그램의 QR 또는 등록 코드를 사용하세요.",Toast.LENGTH_LONG).show();return;
+   }
+   if(code.length()>4096)throw new Exception();
+   byte[] bytes=android.util.Base64.decode(code.substring(BuildConfig.PAIR_PREFIX.length()),android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP);
    JSONObject j=new JSONObject(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));
    String p=j.getString("pin"),t=j.getString("token"),h=j.getString("host");int n=j.getInt("port");
    if(j.getInt("v")!=1||!p.matches("[A-F0-9]{64}")||!t.matches("[A-F0-9]{64}")||h.length()>253||n<1||n>65535)throw new Exception();
@@ -531,7 +534,7 @@ void disconnect(){if(attachments!=null)attachments.disconnected();if(remoteFiles
    fleet.changePc(p);pairToken=t;address.setText(h);port.setText(""+n);
    deviceLabel.setText("PC에서 이 기기 승인 · "+device);
    connectionSettings.show();wantConnected=true;connect();
-  }catch(Exception e){setStatus("올바른 TerminalLink 등록 코드를 입력하세요.");}
+  }catch(Exception e){setStatus("올바른 "+BuildConfig.APP_LABEL+" 등록 코드를 입력하세요.");}
  }
  void scan(){
   if(checkSelfPermission(android.Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.CAMERA},10);return;}

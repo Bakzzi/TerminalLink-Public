@@ -7,7 +7,7 @@ internal sealed class MainForm : ConnectorForm {
  readonly Identity identity=null!;
  readonly CheckedListBox windows=new(){Dock=DockStyle.Fill,CheckOnClick=true,BackColor=ConnectorTheme.Surface,ForeColor=ConnectorTheme.Text,BorderStyle=BorderStyle.None,IntegralHeight=false};
  readonly TextBox endpoint=new(){Width=230};
- readonly NumericUpDown port=new(){Minimum=1024,Maximum=65535,Width=90,Value=49443};
+ readonly NumericUpDown port=new(){Minimum=1024,Maximum=65535,Width=90,Value=ConnectorBuild.DefaultPort};
  readonly Label state=new(){AutoSize=true,Text="공유할 창을 선택하고 연결 대기를 시작하세요.",ForeColor=ConnectorTheme.Accent};
  readonly Label peer=new(){AutoSize=true,ForeColor=ConnectorTheme.Muted};
  readonly TextBox logs=new(){Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,ScrollBars=ScrollBars.None,BackColor=ConnectorTheme.Surface,ForeColor=ConnectorTheme.Muted,BorderStyle=BorderStyle.None};
@@ -22,15 +22,15 @@ internal sealed class MainForm : ConnectorForm {
  bool updateRestored=true;
  readonly Button start=Button("연결 대기 시작");
  internal MainForm(string[]? launchArgs=null,bool preview=false){
-  bool startOnLogon=launchArgs?.Contains("--start-on-logon")==true;
-  Text="TerminalLink · 연결 프로그램";Width=880;Height=810;MinimumSize=new Size(760,740);
+  bool startOnLogon=ConnectorBuild.Production&&launchArgs?.Contains("--start-on-logon")==true;
+  Text=ConnectorBuild.Title+" · 연결 프로그램";Width=880;Height=810;MinimumSize=new Size(760,740);
   if(startOnLogon)WindowState=FormWindowState.Minimized;
   var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(24),ColumnCount=1,RowCount=4};
   root.RowStyles.Add(new(SizeType.Absolute,85));root.RowStyles.Add(new(SizeType.Percent,50));root.RowStyles.Add(new(SizeType.Absolute,240));root.RowStyles.Add(new(SizeType.Percent,50));
   var heading=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1};
   var brand=new FlowLayoutPanel{Dock=DockStyle.Top,Height=40,WrapContents=false,Margin=new Padding(0)};
   brand.Controls.Add(new Label{Text=">_<",Font=new Font("Consolas",20,FontStyle.Bold),ForeColor=ConnectorTheme.Accent,AutoSize=true,Margin=new Padding(0,0,10,0)});
-  brand.Controls.Add(new Label{Text="TerminalLink",Font=new Font("Segoe UI",20,FontStyle.Bold),AutoSize=true,Margin=new Padding(0)});
+  brand.Controls.Add(new Label{Text=ConnectorBuild.Title,Font=new Font("Segoe UI",20,FontStyle.Bold),AutoSize=true,Margin=new Padding(0)});
   heading.Controls.Add(brand);heading.Controls.Add(ConnectorTheme.Label("PC 연결 프로그램  ·  실행 중인 Windows Terminal을 휴대폰과 연결합니다.",10,ConnectorTheme.Muted));root.Controls.Add(heading,0,0);
   var terminalCard=ConnectorTheme.Card();terminalCard.RowCount=3;terminalCard.RowStyles.Add(new(SizeType.Absolute,42));terminalCard.RowStyles.Add(new(SizeType.Absolute,32));terminalCard.RowStyles.Add(new(SizeType.Percent,100));
   var discoveryRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=new Padding(0)};discoveryRow.ColumnStyles.Add(new(SizeType.Percent,100));discoveryRow.ColumnStyles.Add(new(SizeType.AutoSize));
@@ -136,7 +136,7 @@ internal sealed class MainForm : ConnectorForm {
   if(!allowed&&screenView.Checked){screenView.Checked=false;return;}
   if(active!=viewing){viewing=active;Log(active?"등록된 휴대폰에서 화면을 보고 있습니다.":"휴대폰 화면 보기 중지");}
   screenView.ForeColor=allowed?ConnectorTheme.Accent:ConnectorTheme.Muted;
-  Text=active?"TerminalLink · 휴대폰에 화면 공유 중":allowed?"TerminalLink · 화면 보기 허용됨":"TerminalLink · 연결 프로그램";
+  Text=active?ConnectorBuild.Title+" · 휴대폰에 화면 공유 중":allowed?ConnectorBuild.Title+" · 화면 보기 허용됨":ConnectorBuild.Title+" · 연결 프로그램";
  }
  internal static bool StartIfRegistered(Identity.Settings settings,Action startListening){
   if(string.IsNullOrWhiteSpace(settings.PeerFingerprint))return false;

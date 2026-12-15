@@ -10,4 +10,11 @@
   <ItemGroup><Using Include="System.IO" /></ItemGroup>
   <ItemGroup><PackageReference Include="SSH.NET" Version="2026.0.0" /><PackageReference Include="QRCoder" Version="1.6.0" /></ItemGroup>
 <PropertyGroup Condition="'$(TestHooks)'=='true'"><DefineConstants>$(DefineConstants);TESTING</DefineConstants></PropertyGroup>
-<ItemGroup Condition="'$(TestHooks)'!='true'"><Compile Remove="SelfTest.cs" /></ItemGroup></Project>
+<ItemGroup Condition="'$(TestHooks)'!='true'"><Compile Remove="SelfTest.cs" /></ItemGroup>
+  <PropertyGroup Condition="'$(TerminalLinkBeta)'=='true'">
+    <AssemblyName>TerminalLink-Beta</AssemblyName>
+    <Product>TerminalLink Beta</Product>
+    <DefineConstants>$(DefineConstants);TERMINALLINK_BETA</DefineConstants>
+  </PropertyGroup>
+  <Import Project="Beta.targets" Condition="'$(TerminalLinkBeta)'=='true'" />
+</Project>

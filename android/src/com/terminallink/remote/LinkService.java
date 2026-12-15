@@ -49,7 +49,7 @@ public final class LinkService extends Service {
   }
  }
  boolean terminalCapture=true;
- String host="",pin="",token="",selectedId="";int port=49443,retries=0;Runnable retry;
+ String host="",pin="",token="",selectedId="";int port=BuildConfig.DEFAULT_PORT,retries=0;Runnable retry;
  final class LocalBinder extends Binder {LinkService get(){return LinkService.this;}}
  @Override public IBinder onBind(Intent intent){return binder;}
  @Override public void onCreate(){super.onCreate();prefs=getSharedPreferences("connection",MODE_PRIVATE);state=getSharedPreferences("reply-state",MODE_PRIVATE);cursor=new ReplyCursor(state.getString("cursors","{}"));requests=new RequestTracker(state.getString("requests","{}"));selectedId=state.getString("selected","");
@@ -78,7 +78,7 @@ public final class LinkService extends Service {
  }
  Notification connectionNotification(){
   PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,LinkService.class).setAction(STOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-  return new Notification.Builder(this,CONNECTION_CHANNEL).setSmallIcon(icon()).setContentTitle(ready?"TerminalLink · PC 연결 중":"TerminalLink · PC에 다시 연결 중")
+  return new Notification.Builder(this,CONNECTION_CHANNEL).setSmallIcon(icon()).setContentTitle(BuildConfig.APP_LABEL+(ready?" · PC 연결 중":" · PC에 다시 연결 중"))
    .setContentText("답변과 요청을 알림으로 받아요 · 눌러서 열기").setContentIntent(open(selectedId,"connection")).setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE)
    .addAction(new Notification.Action.Builder(null,"연결 끊기",stop).build()).build();
  }
@@ -104,10 +104,10 @@ public final class LinkService extends Service {
    String oldPin=state.getString("pin","");
    fleetTarget=intent.getStringExtra("fleet-target");if(fleetTarget==null)fleetTarget="";
    if(!oldPin.equals(nextPin)){savePc(oldPin);messageSend.fail("등록된 PC가 바뀌었습니다. 전송 여부를 확인하세요.");sentMessages.clear();state.edit().putBoolean("push-confirmed",false).remove("event-epoch").remove("event-sequence").apply();events=new EventStream(this);watched.clear();conversations.clear();selection.reset();requestDetails.clear();requests=new RequestTracker("{}");requestCompletions=new RequestCompletions("{}");state.edit().remove("completed-requests").apply();getSystemService(NotificationManager.class).cancelAll();cursor=new ReplyCursor("{}");selectedId="";lastFrame=null;}
-   host=intent.getStringExtra("host");port=intent.getIntExtra("port",49443);pin=nextPin;token=intent.getStringExtra("token");if(token==null)token="";
+   host=intent.getStringExtra("host");port=intent.getIntExtra("port",BuildConfig.DEFAULT_PORT);pin=nextPin;token=intent.getStringExtra("token");if(token==null)token="";
    if(!oldPin.equals(pin)){loadPc(pin);messageSend.forPc(pin);}
    state.edit().putBoolean("enabled",true).putString("host",host).putInt("port",port).putString("pin",pin).apply();save();
-  }else{host=state.getString("host","");port=state.getInt("port",49443);pin=state.getString("pin","");token="";}
+  }else{host=state.getString("host","");port=state.getInt("port",BuildConfig.DEFAULT_PORT);pin=state.getString("pin","");token="";}
   connect();return START_STICKY;
  }
  void connect(){
@@ -153,7 +153,7 @@ public final class LinkService extends Service {
    if(pendingReply!=null||viewer!=null&&viewer.resumed)wake();return;
   }
   if(type.equals("ready")){
-    ready=true;selection.reset();lastFrame=null;pendingHistory=null;historyBase=null;historySession="";ConnectionTile.refresh();retries=0;token="";readyMessage=j;answerReads.ready(j.optInt("answerReadSync")==1);updates.connected(j.optInt("updates")==1);eventMode=j.optInt("events")==1;viewState();supportsWatch=j.optInt("replyWatch")==1;
+    ready=true;selection.reset();lastFrame=null;pendingHistory=null;historyBase=null;historySession="";ConnectionTile.refresh();retries=0;token="";readyMessage=j;answerReads.ready(j.optInt("answerReadSync")==1);updates.connected(!BuildConfig.BETA&&j.optInt("updates")==1);eventMode=j.optInt("events")==1;viewState();supportsWatch=j.optInt("replyWatch")==1;
    FleetController.verified(prefs,pin,host,port,j.optInt("fleet")==1);
    messageSend.check();
    PushClient.register(this);
@@ -432,7 +432,7 @@ public final class LinkService extends Service {
  }
  void wake(){
   if(!state.getBoolean("enabled",false)||client!=null)return;
-  enabled=true;host=state.getString("host","");port=state.getInt("port",49443);pin=state.getString("pin","");token="";
+  enabled=true;host=state.getString("host","");port=state.getInt("port",BuildConfig.DEFAULT_PORT);pin=state.getString("pin","");token="";
   startForeground(CONNECTION_ID,connectionNotification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);connect();
  }
  boolean transferring(){return !pendingCreate.isEmpty()||!pendingClose.isEmpty()||messageSend.busy||updates!=null&&updates.busy()||pendingReply!=null||!replies.deadlines.isEmpty()||!replies.dismissals.isEmpty()||viewer!=null&&(viewer.attachments!=null&&viewer.attachments.busy||viewer.actions!=null&&viewer.actions.submitting||viewer.codex!=null&&!viewer.codex.panel.command.isEmpty()||viewer.remoteFiles!=null&&viewer.remoteFiles.busy());}

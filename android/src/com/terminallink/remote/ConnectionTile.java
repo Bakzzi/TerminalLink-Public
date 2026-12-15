@@ -16,7 +16,7 @@ public final class ConnectionTile extends TileService {
  static void refresh(){if(visible!=null)visible.update();}
  static Intent savedConnection(Context context){
   android.content.SharedPreferences p=context.getSharedPreferences("connection",MODE_PRIVATE);
-  String host=p.getString("host","").trim(),pin=p.getString("pin","");int port=p.getInt("port",49443);
+  String host=p.getString("host","").trim(),pin=p.getString("pin","");int port=p.getInt("port",BuildConfig.DEFAULT_PORT);
   if(host.isEmpty()||host.length()>253||!pin.matches("[A-F0-9]{64}")||port<1||port>65535)return null;
   return new Intent(context,LinkService.class).setAction(LinkService.CONNECT)
    .putExtra("host",host).putExtra("port",port).putExtra("pin",pin).putExtra("token","");
@@ -27,8 +27,8 @@ public final class ConnectionTile extends TileService {
   Tile tile=getQsTile();if(tile==null)return;
   LinkService link=LinkService.current;boolean enabled=link!=null?link.enabled:getSharedPreferences("reply-state",MODE_PRIVATE).getBoolean("enabled",false);
   String state=enabled?(link!=null&&link.ready?"연결됨":getSharedPreferences("reply-state",MODE_PRIVATE).getBoolean("parked",false)?"알림 대기":"연결 중"):(savedConnection(this)==null?"PC 등록 필요":"꺼짐");
-  tile.setLabel("TerminalLink");tile.setIcon(icon(this));tile.setSubtitle(state);
-  tile.setContentDescription("TerminalLink, "+state);tile.setStateDescription(state);
+  tile.setLabel(BuildConfig.APP_LABEL);tile.setIcon(icon(this));tile.setSubtitle(state);
+  tile.setContentDescription(BuildConfig.APP_LABEL+", "+state);tile.setStateDescription(state);
   tile.setState(enabled?Tile.STATE_ACTIVE:Tile.STATE_INACTIVE);tile.updateTile();
  }
  @Override public void onClick(){super.onClick();if(isLocked())unlockAndRun(this::toggle);else toggle();}

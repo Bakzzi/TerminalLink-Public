@@ -28,6 +28,8 @@ internal sealed class RemoteServer : IDisposable {
  internal int Port=>((IPEndPoint)listener!.LocalEndpoint).Port;
  internal RemoteServer(Identity identity,Func<List<TerminalWindow>> allowed,Func<string,string,Task<bool>> approve,Action<string> log,SharedFiles? sharedFiles=null,string? isolatedRequests=null){
   this.identity=identity;this.allowed=allowed;this.approve=approve;this.log=log;
+  // Beta uses a private request journal and IPC endpoint, independent of Desktop.
+  if(!ConnectorBuild.Production)isolatedRequests??=Path.Combine(identity.DirectoryPath,"requests-v1");
   string production=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TerminalLink");
   string receiptDirectory=Path.GetFullPath(identity.DirectoryPath).Equals(production,StringComparison.OrdinalIgnoreCase)&&isolatedRequests==null?
    AnswerReadStore.SharedDirectory:Path.Combine(isolatedRequests??identity.DirectoryPath,"answer-reads");
@@ -76,7 +78,7 @@ internal sealed class RemoteServer : IDisposable {
     fleetMode=hello.Str("op")=="fleetHello"&&hello.Str("view")=="fleet";
     if(!fleetMode&&(hello.Str("op")!="hello"||hello.Str("view")=="fleet"))throw new AuthenticationException("Invalid hello");
     if(fleetMode&&!identity.IsTrusted(fingerprint))throw new AuthenticationException("등록된 기기만 조회할 수 있습니다.");
-    textMode=hello.Str("view")=="text";updateMode=hello.Num("updates")==1;eventMode=textMode&&hello.Num("events")==1;
+    textMode=hello.Str("view")=="text";updateMode=ConnectorBuild.Production&&hello.Num("updates")==1;eventMode=textMode&&hello.Num("events")==1;
     chunks=hello.Num("conversationChunks")==1;
     pages=eventMode&&chunks&&hello.Num("historyPages")==1;
     if(!fleetMode&&!identity.IsTrusted(fingerprint)){
@@ -100,7 +102,7 @@ internal sealed class RemoteServer : IDisposable {
    }
    lock(connectionsLock){active?.Dispose();active=client;push.Connected(true);}
    log("휴대폰 연결됨 · "+stream.SslProtocol+" · "+stream.NegotiatedCipherSuite);
-   await Protocol.Json(stream,gate,new{type="ready",protocol=2,events=1,fleet=1,terminalCaptureMode=eventMode?1:0,historyPages=pages?1:0,push=push.Configured?1:0,heartbeatSeconds=45,updates=1,createTerminal=1,closeTerminal=1,replyWatch=1,requestWatch=1,requestLifecycle=1,notificationReply=1,nativeNotificationReply=1,messageSubmit=1,nativeMessageSubmit=1,messageDeliveryStatus=1,startMessage=1,imageUpload=1,remoteImageUpload=1,localImageUpload=1,remoteFileUpload=1,localFileUpload=1,fileUpload=1,sharedFiles=1,sharedUpload=1,sharedUploadStatus=1,answerReadSync=eventMode?1:0,message="인증 완료"},linked.Token);
+   await Protocol.Json(stream,gate,new{type="ready",protocol=2,events=1,fleet=1,terminalCaptureMode=eventMode?1:0,historyPages=pages?1:0,push=push.Configured?1:0,heartbeatSeconds=45,updates=ConnectorBuild.Production?1:0,createTerminal=1,closeTerminal=1,replyWatch=1,requestWatch=1,requestLifecycle=1,notificationReply=1,nativeNotificationReply=1,messageSubmit=1,nativeMessageSubmit=1,messageDeliveryStatus=1,startMessage=1,imageUpload=1,remoteImageUpload=1,localImageUpload=1,remoteFileUpload=1,localFileUpload=1,fileUpload=1,sharedFiles=1,sharedUpload=1,sharedUploadStatus=1,answerReadSync=eventMode?1:0,message="인증 완료"},linked.Token);
    if(textMode){await TextRemote.Run(stream,gate,identity,fingerprint,allowed,linked,updateMode,events,eventMode,push,sharedFiles,chunks,requests,deliveries,pages);return;}
    async Task WindowsList()=>await Protocol.Json(stream,gate,new{type="windows",windows=allowed().Where(Native.Valid).Select(w=>new{id=w.Handle.ToString(),title=w.Title})},linked.Token);
    await WindowsList();

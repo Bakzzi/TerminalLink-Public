@@ -34,7 +34,7 @@ final class FleetController implements FleetBoard.Actions {
  }
  static FleetDirectory directory(SharedPreferences p){
   FleetDirectory d=new FleetDirectory(p.getString(FleetDirectory.KEY,"[]"));
-  d.migrate(p.getString("pin",""),p.getString("host",""),p.getInt("port",49443));return d;
+  d.migrate(p.getString("pin",""),p.getString("host",""),p.getInt("port",BuildConfig.DEFAULT_PORT));return d;
  }
  static void save(SharedPreferences p,FleetDirectory d){p.edit().putString(FleetDirectory.KEY,d.save()).apply();}
  static void verified(SharedPreferences p,String pin,String host,int port,boolean supported){
